@@ -146,12 +146,16 @@ jobs:
           if-no-files-found: ignore
 
       # Public read-only dashboard snapshot at https://<owner>.github.io/<repo>/
+      # Encrypted with the DASHBOARD_CODE secret; without the secret nothing is published
       - name: Export dashboard snapshot
+        id: export
         if: always()
-        run: whale export-site --out site
+        env:
+          DASHBOARD_CODE: ${{ secrets.DASHBOARD_CODE }}
+        run: whale export-site --out site --require-code
 
       - name: Upload Pages artifact
-        if: always()
+        if: always() && steps.export.outcome == 'success'
         uses: actions/upload-pages-artifact@v3
         with:
           path: site
