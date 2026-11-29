@@ -14,7 +14,7 @@ from typing import Any
 
 import httpx
 
-from whale_tracker.collectors.polymarket import DATA_V2_BASE, GAMMA_BASE
+from whale_tracker.collectors.polymarket import DATA_V2_BASE, GAMMA_BASE, fetch_trades_since
 from whale_tracker.config import settings
 from whale_tracker.db import Database, make_hash
 
@@ -211,21 +211,12 @@ def fetch_sports_trades(
     client: httpx.Client,
     sport_codes: set[str],
     min_trade_usd: float,
-    limit: int = 1000,
+    since_ts: int | None = None,
 ) -> list[dict[str, Any]]:
-    """Recent taker fills >= min_trade_usd on sports markets (Data API v2 CASH filter)."""
-    resp = client.get(
-        f"{DATA_V2_BASE}/trades",
-        params={
-            "limit": limit,
-            "taker_only": "true",
-            "filter_type": "CASH",
-            "filter_amount": min_trade_usd,
-        },
-    )
-    resp.raise_for_status()
+    """Taker fills >= min_trade_usd on sports markets since since_ts (default: last hour), all pages."""
+    since = since_ts if since_ts is not None else int(datetime.now(timezone.utc).timestamp()) - 3600
     out: list[dict[str, Any]] = []
-    for t in resp.json().get("data") or []:
+    for t in fetch_trades_since(client, min_trade_usd, since):
         sp = sport_of(t.get("event_slug") or t.get("slug"), sport_codes)
         try:
             notional = float(t.get("price") or 0) * float(t.get("size") or 0)
@@ -240,6 +231,7 @@ def scan_sports_sharps(
     db: Database,
     min_trade_usd: float | None = None,
     max_new_wallets: int | None = None,
+    since_ts: int | None = None,
 ) -> list[dict[str, Any]]:
     """Grade the wallets behind recent sports fills and return trade rows tagged with their sport grade."""
     min_usd = settings.sharp_min_trade_usd if min_trade_usd is None else min_trade_usd
@@ -249,7 +241,7 @@ def scan_sports_sharps(
 
     with httpx.Client(timeout=httpx.Timeout(20.0, connect=6.0)) as client:
         sport_codes = fetch_sport_codes(client)
-        trades = fetch_sports_trades(client, sport_codes, min_usd)
+        trades = fetch_sports_trades(client, sport_codes, min_usd, since_ts)
         grades_by_wallet: dict[str, dict[str, dict[str, Any]] | None] = {}
 
         for t in sorted(trades, key=lambda x: x["_notional"], reverse=True):

@@ -263,6 +263,12 @@ CREATE TABLE IF NOT EXISTS reversion_backtest_runs (
     created_at TEXT DEFAULT (datetime('now'))
 );
 
+CREATE TABLE IF NOT EXISTS feed_watermarks (
+    feed TEXT PRIMARY KEY,
+    last_ts INTEGER NOT NULL,
+    updated_at TEXT DEFAULT (datetime('now'))
+);
+
 CREATE TABLE IF NOT EXISTS sent_alerts (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     alert_key TEXT UNIQUE NOT NULL,
@@ -320,6 +326,20 @@ class Database:
         with self.connect() as conn:
             cur = conn.executemany(sql, rows)
             return cur.rowcount
+
+    def get_watermark(self, feed: str) -> int | None:
+        with self.connect() as conn:
+            row = conn.execute("SELECT last_ts FROM feed_watermarks WHERE feed = ?", (feed,)).fetchone()
+            return int(row[0]) if row else None
+
+    def set_watermark(self, feed: str, last_ts: int) -> None:
+        """Advance (never rewind) the newest trade timestamp a feed has processed."""
+        with self.connect() as conn:
+            conn.execute(
+                """INSERT INTO feed_watermarks (feed, last_ts) VALUES (?, ?)
+                   ON CONFLICT(feed) DO UPDATE SET last_ts = MAX(last_ts, excluded.last_ts), updated_at = datetime('now')""",
+                (feed, last_ts),
+            )
 
     def has_sent_alert(self, alert_key: str) -> bool:
         with self.connect() as conn:

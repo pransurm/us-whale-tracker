@@ -238,7 +238,7 @@ def test_polymarket_whales_v2_mocked() -> None:
     respx.get(f"{DATA_V2_BASE}/trades").mock(return_value=httpx.Response(200, json=trades_payload))
     respx.get(f"{DATA_V2_BASE}/positions").mock(return_value=httpx.Response(200, json=positions_payload))
 
-    whales = scan_polymarket_whales(min_trade_usd=10_000.0)
+    whales = scan_polymarket_whales(min_trade_usd=10_000.0, since_ts=0)
     assert len(whales) == 1
     assert whales[0]["wallet"] == "0xsmart123"
     assert whales[0]["wallet_tag"] == "SMART_WHALE"

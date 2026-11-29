@@ -1,5 +1,7 @@
+from datetime import datetime
 import json
 import logging
+import time
 from typing import Any
 
 import httpx
@@ -218,15 +220,61 @@ def profile_wallet_v2(client: httpx.Client, wallet: str) -> dict[str, Any]:
         return {"position_count": -1, "realized_pnl": 0.0, "tag": "UNKNOWN"}
 
 
-def scan_polymarket_whales(min_trade_usd: float = 10_000.0, trade_limit: int = 250) -> list[dict[str, Any]]:
+def trade_ts(trade: dict[str, Any]) -> int:
+    """Trade timestamp as epoch seconds; accepts epoch numbers or ISO-8601 strings."""
+    val = trade.get("timestamp")
+    try:
+        return int(float(val))
+    except (TypeError, ValueError):
+        pass
+    try:
+        return int(datetime.fromisoformat(str(val).replace("Z", "+00:00")).timestamp())
+    except ValueError:
+        return 0
+
+
+def fetch_trades_since(
+    client: httpx.Client,
+    min_usd: float,
+    since_ts: int,
+    page_size: int = 500,
+    max_pages: int = 20,
+) -> list[dict[str, Any]]:
+    """Taker fills >= min_usd (server-side CASH filter), newest first, paging back to since_ts.
+
+    The feed has no time filter, so this follows the cursor until the oldest trade on a page is older
+    than ``since_ts`` (or ``max_pages`` is hit), which means nothing between scans is skipped.
+    """
+    out: list[dict[str, Any]] = []
+    cursor: str | None = None
+    for _ in range(max_pages):
+        params: dict[str, Any] = {
+            "limit": page_size, "taker_only": "true", "filter_type": "CASH", "filter_amount": min_usd,
+        }
+        if cursor:
+            params["cursor"] = cursor
+        resp = client.get(f"{DATA_V2_BASE}/trades", params=params)
+        resp.raise_for_status()
+        body = resp.json()
+        page = body.get("data") or []
+        out.extend(t for t in page if trade_ts(t) >= since_ts)
+        pag = body.get("pagination") or {}
+        cursor = pag.get("next_cursor")
+        if not page or trade_ts(page[-1]) < since_ts or not pag.get("has_more") or not cursor:
+            break
+    else:
+        logger.warning("Trade feed paging hit %d pages before reaching ts %d; older trades skipped", max_pages, since_ts)
+    return out
+
+
+def scan_polymarket_whales(min_trade_usd: float = 10_000.0, since_ts: int | None = None) -> list[dict[str, Any]]:
     """Poll Polymarket Data API v2 global trades feed and profile large taker fills."""
     whales: list[dict[str, Any]] = []
     wallet_cache: dict[str, dict[str, Any]] = {}
 
     with httpx.Client(timeout=httpx.Timeout(20.0, connect=6.0)) as client:
-        resp = client.get(f"{DATA_V2_BASE}/trades", params={"limit": trade_limit, "taker_only": "true"})
-        resp.raise_for_status()
-        trades = resp.json().get("data") or []
+        since = since_ts if since_ts is not None else int(time.time()) - 3600
+        trades = fetch_trades_since(client, min_trade_usd, since)
 
         for t in trades:
             price = float(t.get("price") or 0)

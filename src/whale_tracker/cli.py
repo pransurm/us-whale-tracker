@@ -30,6 +30,7 @@ from whale_tracker.collectors.polymarket import (
     GAMMA_BASE,
     scan_polymarket_arbitrage,
     scan_polymarket_whales,
+    trade_ts,
 )
 from whale_tracker.collectors.sharp_record import (
     record_consensus_signals,
@@ -417,6 +418,25 @@ def _run_stocks_scan(
         console.print(f"[red]Stage 2 UOA failed:[/red] {exc}")
 
 
+# Feeds page back to the newest trade the previous scan saw, minus a minute of overlap (dedup handles repeats).
+# The first scan, or one after a long outage, looks back at most WATERMARK_MAX_LOOKBACK_S.
+WATERMARK_OVERLAP_S = 60
+WATERMARK_MAX_LOOKBACK_S = 6 * 3600
+
+
+def _since(db: Database, feed: str) -> int:
+    now = int(datetime.now(timezone.utc).timestamp())
+    last = db.get_watermark(feed)
+    floor = now - WATERMARK_MAX_LOOKBACK_S
+    return max(floor, last - WATERMARK_OVERLAP_S) if last else now - 3600
+
+
+def _advance(db: Database, feed: str, timestamps: list[int]) -> None:
+    newest = max((t for t in timestamps if t), default=0)
+    if newest:
+        db.set_watermark(feed, newest)
+
+
 def _run_polymarket_scan(db: Database) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     pm_arbs: list[dict[str, Any]] = []
     pm_whales: list[dict[str, Any]] = []
@@ -431,7 +451,9 @@ def _run_polymarket_scan(db: Database) -> tuple[list[dict[str, Any]], list[dict[
         console.print(f"[red]Polymarket Arb scan failed:[/red] {exc}")
 
     try:
-        pm_whales = scan_polymarket_whales(min_trade_usd=settings.pm_min_whale_usd)
+        since = _since(db, "pm_whales")
+        pm_whales = scan_polymarket_whales(min_trade_usd=settings.pm_min_whale_usd, since_ts=since)
+        _advance(db, "pm_whales", [trade_ts({"timestamp": w.get("trade_ts")}) for w in pm_whales])
         pm_w_cnt = db.insert_ignore("polymarket_whales", pm_whales)
         console.print(f"[cyan]Polymarket Whales:[/cyan] found {len(pm_whales)}, inserted {pm_w_cnt} new")
     except Exception as exc:
@@ -442,7 +464,9 @@ def _run_polymarket_scan(db: Database) -> tuple[list[dict[str, Any]], list[dict[
 def _run_sharps_scan(db: Database) -> list[dict[str, Any]]:
     """Grade wallets behind recent sports fills, store them, and return current sharp-consensus signals."""
     try:
-        rows = scan_sports_sharps(db)
+        since = _since(db, "sports_sharps")
+        rows = scan_sports_sharps(db, since_ts=since)
+        _advance(db, "sports_sharps", [r["trade_ts"] for r in rows])
         cnt = db.insert_ignore("sports_sharp_trades", rows)
         n_sharp = sum(1 for r in rows if r["grade"] == "SHARP")
         console.print(

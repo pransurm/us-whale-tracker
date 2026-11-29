@@ -151,7 +151,7 @@ def test_scan_sports_sharps_respects_new_wallet_cap(tmp_path: Path) -> None:
     respx.get(f"{DATA_V2_BASE}/positions").mock(
         return_value=httpx.Response(200, json={"data": [], "pagination": {"has_more": False}})
     )
-    rows = scan_sports_sharps(db, min_trade_usd=500, max_new_wallets=2)
+    rows = scan_sports_sharps(db, min_trade_usd=500, max_new_wallets=2, since_ts=0)
     assert len(rows) == 2
 
 
