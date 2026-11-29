@@ -131,8 +131,14 @@ def _stats(label: str, positions: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-def paper_summary(db: Database, bankroll: float = DEFAULT_BANKROLL) -> dict[str, Any]:
-    positions = paper_positions(db)
+def paper_summary(
+    db: Database, bankroll: float = DEFAULT_BANKROLL, exclude_families: tuple[str, ...] = (), views: bool = True
+) -> dict[str, Any]:
+    """Paper account summary. ``exclude_families`` drops whole strategy families (e.g. ``btc5m``).
+
+    With ``views``, the result also carries ``views['without_btc5m']``: the same summary without the BTC
+    5-minute strategy, precomputed so the static dashboard can switch to it without a server."""
+    positions = [p for p in paper_positions(db) if p["family"] not in exclude_families]
     by_strategy: dict[str, list[dict[str, Any]]] = {}
     by_family: dict[str, list[dict[str, Any]]] = {}
     for p in positions:
@@ -158,4 +164,5 @@ def paper_summary(db: Database, bankroll: float = DEFAULT_BANKROLL) -> dict[str,
         "curve": curve,
         "open_positions": [p for p in reversed(positions) if p["result"] == "PENDING"][:40],
         "recent_closed": [p for p in reversed(closed) if p["result"] != "NO_FILL"][:25],
+        **({"views": {"without_btc5m": paper_summary(db, bankroll, ("btc5m",), views=False)}} if views else {}),
     }
