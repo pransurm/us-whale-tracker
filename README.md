@@ -82,7 +82,7 @@ Use `whale scan --cross-only --discover-pairs --dry-run` to populate `cross_cand
 
 ## 24/7 Cloud Execution (GitHub Actions)
 
-The included [scan.yml](.github/workflows/scan.yml) workflow runs 24/7 on GitHub Actions free-tier minutes (~1,790 mins/month, under the 2,000-min private repo limit):
+The included [scan.yml](.github/workflows/scan.yml) workflow runs 24/7 on GitHub Actions. Each run takes about 75 seconds and is billed as 2 minutes, so the full schedule uses roughly 3,700 minutes a month: free and unlimited in a **public** repository, but over the 2,000-minute free allowance of a private one. Secrets stay private either way, though run logs of a public repo are readable by anyone. GitHub disables scheduled workflows in a public repo after 60 days with no commits, so push something or re-enable the workflow if alerts stop.
 
 - **Schedule**: Every 30 minutes 24/7 (`0,30 * * * *`) plus every 15 minutes during US market hours (`15,45 13-21 * * 1-5`).
 - **Auto Market-Hours Routing**: Checks `TZ="America/New_York"` (`Mon-Fri 09:30-16:30 ET`, auto-handling EST/EDT) to run full `whale scan` when US markets are open and `--polymarket-only --kalshi-only --cross-only` off-hours.

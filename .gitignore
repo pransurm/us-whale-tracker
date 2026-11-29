@@ -29,3 +29,6 @@ data/l2_cache/*.parquet
 
 # Local Claude Code preview config
 .claude/
+
+# Local handover notes (contain machine paths)
+CLAUDE_CODE_HANDOVER.md
