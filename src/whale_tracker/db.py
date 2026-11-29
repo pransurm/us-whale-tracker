@@ -1,0 +1,308 @@
+import hashlib
+import sqlite3
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any, Iterator
+
+SCHEMA_SQL = """
+PRAGMA journal_mode=WAL;
+PRAGMA foreign_keys=ON;
+
+CREATE TABLE IF NOT EXISTS insider_trades (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    dedup_hash TEXT UNIQUE NOT NULL,
+    ticker TEXT NOT NULL,
+    insider_name TEXT NOT NULL,
+    role TEXT,
+    tx_date TEXT NOT NULL,
+    filing_date TEXT NOT NULL,
+    tx_code TEXT NOT NULL,
+    shares REAL NOT NULL,
+    price REAL,
+    value_usd REAL NOT NULL,
+    accession_no TEXT,
+    created_at TEXT DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS congress_trades (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    dedup_hash TEXT UNIQUE NOT NULL,
+    ticker TEXT NOT NULL,
+    member TEXT NOT NULL,
+    chamber TEXT,
+    tx_type TEXT NOT NULL,
+    amount_range TEXT,
+    amount_mid_usd REAL NOT NULL,
+    tx_date TEXT,
+    disclosure_date TEXT NOT NULL,
+    perf_pct REAL,
+    created_at TEXT DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS volume_anomalies (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    dedup_hash TEXT UNIQUE NOT NULL,
+    ticker TEXT NOT NULL,
+    trade_date TEXT NOT NULL,
+    close_price REAL NOT NULL,
+    pct_change REAL NOT NULL,
+    volume INTEGER NOT NULL,
+    avg_vol_20d REAL NOT NULL,
+    rvol REAL NOT NULL,
+    created_at TEXT DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS options_anomalies (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    dedup_hash TEXT UNIQUE NOT NULL,
+    ticker TEXT NOT NULL,
+    scan_date TEXT NOT NULL,
+    contract_symbol TEXT NOT NULL,
+    option_type TEXT NOT NULL,
+    expiry TEXT NOT NULL,
+    strike REAL NOT NULL,
+    volume INTEGER NOT NULL,
+    open_interest INTEGER NOT NULL,
+    vol_oi_ratio REAL NOT NULL,
+    est_premium_usd REAL NOT NULL,
+    implied_volatility REAL,
+    created_at TEXT DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS polymarket_arbs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    dedup_hash TEXT UNIQUE NOT NULL,
+    arb_type TEXT NOT NULL,
+    event_slug TEXT NOT NULL,
+    title TEXT NOT NULL,
+    legs INTEGER NOT NULL,
+    gross_cost REAL NOT NULL,
+    taker_fee REAL NOT NULL,
+    net_cost REAL NOT NULL,
+    gross_edge_pct REAL NOT NULL,
+    net_edge_pct REAL NOT NULL,
+    max_usd_capacity REAL NOT NULL,
+    execution_mode TEXT NOT NULL,
+    created_at TEXT DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS polymarket_whales (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    dedup_hash TEXT UNIQUE NOT NULL,
+    wallet TEXT NOT NULL,
+    wallet_tag TEXT NOT NULL,
+    wallet_pnl_usd REAL NOT NULL,
+    wallet_positions INTEGER NOT NULL,
+    condition_id TEXT,
+    title TEXT NOT NULL,
+    outcome TEXT,
+    side TEXT NOT NULL,
+    price REAL NOT NULL,
+    notional_usd REAL NOT NULL,
+    trade_ts TEXT,
+    created_at TEXT DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS kalshi_whales (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    dedup_hash TEXT UNIQUE NOT NULL,
+    ticker TEXT NOT NULL,
+    trade_id TEXT,
+    taker_side TEXT NOT NULL,
+    price REAL NOT NULL,
+    contracts REAL NOT NULL,
+    notional_usd REAL NOT NULL,
+    is_block_trade INTEGER NOT NULL DEFAULT 0,
+    trade_ts TEXT,
+    created_at TEXT DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS cross_venue_arbs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    dedup_hash TEXT UNIQUE NOT NULL,
+    label TEXT NOT NULL,
+    kalshi_ticker TEXT NOT NULL,
+    poly_slug TEXT NOT NULL,
+    direction TEXT NOT NULL,
+    poly_yes_ask REAL NOT NULL,
+    kalshi_yes_ask REAL NOT NULL,
+    divergence_cents REAL NOT NULL,
+    gross_cost REAL NOT NULL,
+    total_fee REAL NOT NULL,
+    net_edge_pct REAL NOT NULL,
+    max_usd_capacity REAL NOT NULL,
+    signal_mode TEXT NOT NULL,
+    created_at TEXT DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS cross_candidates (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    dedup_hash TEXT UNIQUE NOT NULL,
+    kalshi_ticker TEXT NOT NULL,
+    kalshi_title TEXT NOT NULL,
+    poly_condition_id TEXT,
+    poly_slug TEXT,
+    poly_title TEXT NOT NULL,
+    similarity REAL NOT NULL,
+    created_at TEXT DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS sports_backtest_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    sport TEXT NOT NULL,
+    markets_scanned INTEGER NOT NULL,
+    trades_triggered INTEGER NOT NULL,
+    double_touch_rate REAL NOT NULL,
+    entry_price REAL NOT NULL,
+    hedge_price REAL NOT NULL,
+    maker_pnl REAL NOT NULL,
+    taker_pnl REAL NOT NULL,
+    created_at TEXT DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS wallet_sport_grades (
+    wallet TEXT NOT NULL,
+    sport TEXT NOT NULL,
+    n_bets INTEGER NOT NULL,
+    n_resolved INTEGER NOT NULL,
+    cost_usd REAL NOT NULL,
+    pnl_usd REAL NOT NULL,
+    roi REAL NOT NULL,
+    shrunk_roi REAL NOT NULL,
+    t_stat REAL NOT NULL,
+    luck_z REAL NOT NULL,
+    grade TEXT NOT NULL,
+    graded_at TEXT NOT NULL,
+    PRIMARY KEY (wallet, sport)
+);
+
+CREATE TABLE IF NOT EXISTS sports_sharp_trades (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    dedup_hash TEXT UNIQUE NOT NULL,
+    wallet TEXT NOT NULL,
+    sport TEXT NOT NULL,
+    grade TEXT NOT NULL,
+    n_bets INTEGER NOT NULL,
+    shrunk_roi REAL NOT NULL,
+    t_stat REAL NOT NULL,
+    condition_id TEXT NOT NULL,
+    event_slug TEXT NOT NULL,
+    title TEXT NOT NULL,
+    outcome TEXT NOT NULL,
+    side TEXT NOT NULL,
+    price REAL NOT NULL,
+    notional_usd REAL NOT NULL,
+    trade_ts INTEGER NOT NULL,
+    created_at TEXT DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS sharp_signal_outcomes (
+    condition_id TEXT NOT NULL,
+    outcome TEXT NOT NULL,
+    sport TEXT NOT NULL,
+    title TEXT NOT NULL,
+    first_seen_ts INTEGER NOT NULL,
+    first_wallets INTEGER NOT NULL,
+    max_wallets INTEGER NOT NULL,
+    sharp_usd REAL NOT NULL,
+    sharp_avg_price REAL NOT NULL,
+    token_id TEXT,
+    game_start_ts INTEGER,
+    in_game INTEGER,
+    signal_price REAL,
+    close_price REAL,
+    clv_cents REAL,
+    result TEXT NOT NULL DEFAULT 'PENDING',
+    pnl_per_100 REAL,
+    resolved_at TEXT,
+    PRIMARY KEY (condition_id, outcome)
+);
+
+CREATE TABLE IF NOT EXISTS reversion_backtest_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    sport TEXT NOT NULL,
+    markets_scanned INTEGER NOT NULL,
+    in_game_markets INTEGER NOT NULL,
+    z_entry REAL NOT NULL,
+    window_bars INTEGER NOT NULL,
+    hold_bars INTEGER NOT NULL,
+    trades INTEGER NOT NULL,
+    win_rate REAL NOT NULL,
+    maker_pnl REAL NOT NULL,
+    taker_pnl REAL NOT NULL,
+    t_stat REAL NOT NULL,
+    created_at TEXT DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS sent_alerts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    alert_key TEXT UNIQUE NOT NULL,
+    ticker TEXT NOT NULL,
+    score INTEGER NOT NULL,
+    summary TEXT NOT NULL,
+    sent_at TEXT DEFAULT (datetime('now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_insider_ticker_date ON insider_trades(ticker, filing_date);
+CREATE INDEX IF NOT EXISTS idx_congress_ticker_date ON congress_trades(ticker, disclosure_date);
+CREATE INDEX IF NOT EXISTS idx_vol_ticker_date ON volume_anomalies(ticker, trade_date);
+CREATE INDEX IF NOT EXISTS idx_uoa_ticker_date ON options_anomalies(ticker, scan_date);
+CREATE INDEX IF NOT EXISTS idx_pm_arbs_created ON polymarket_arbs(created_at);
+CREATE INDEX IF NOT EXISTS idx_pm_whales_created ON polymarket_whales(created_at);
+CREATE INDEX IF NOT EXISTS idx_kalshi_whales_created ON kalshi_whales(created_at);
+CREATE INDEX IF NOT EXISTS idx_cross_arbs_created ON cross_venue_arbs(created_at);
+CREATE INDEX IF NOT EXISTS idx_sports_backtest_created ON sports_backtest_runs(created_at);
+CREATE INDEX IF NOT EXISTS idx_sharp_trades_ts ON sports_sharp_trades(trade_ts);
+CREATE INDEX IF NOT EXISTS idx_sharp_trades_market ON sports_sharp_trades(condition_id, outcome);
+CREATE INDEX IF NOT EXISTS idx_wallet_grades_graded ON wallet_sport_grades(wallet, graded_at);
+"""
+
+
+def make_hash(*parts: Any) -> str:
+    raw = "|".join(str(p).strip().upper() for p in parts)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
+
+
+class Database:
+    def __init__(self, path: Path) -> None:
+        self.path = path
+
+    @contextmanager
+    def connect(self) -> Iterator[sqlite3.Connection]:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(self.path)
+        conn.row_factory = sqlite3.Row
+        try:
+            yield conn
+            conn.commit()
+        finally:
+            conn.close()
+
+    def init_schema(self) -> None:
+        with self.connect() as conn:
+            conn.executescript(SCHEMA_SQL)
+
+    def insert_ignore(self, table: str, rows: list[dict[str, Any]]) -> int:
+        if not rows:
+            return 0
+        cols = list(rows[0].keys())
+        placeholders = ", ".join(f":{c}" for c in cols)
+        sql = f"INSERT OR IGNORE INTO {table} ({', '.join(cols)}) VALUES ({placeholders})"
+        with self.connect() as conn:
+            cur = conn.executemany(sql, rows)
+            return cur.rowcount
+
+    def has_sent_alert(self, alert_key: str) -> bool:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM sent_alerts WHERE alert_key = ? LIMIT 1",
+                (alert_key,),
+            ).fetchone()
+            return row is not None
+
+    def record_sent_alert(self, alert_key: str, ticker: str, score: int, summary: str) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                "INSERT OR IGNORE INTO sent_alerts (alert_key, ticker, score, summary) VALUES (?, ?, ?, ?)",
+                (alert_key, ticker, score, summary),
+            )

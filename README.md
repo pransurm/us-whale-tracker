@@ -1,0 +1,162 @@
+# us-whale-tracker ($0 US Stocks + Polymarket + Kalshi Scanner)
+
+A local-first Python 3.12+ CLI and FastAPI dashboard tracking unusual whale activity and arbitrage across three domains strictly using $0/month keyless or free-tier APIs:
+
+1. **US Equities**: SEC Form 4 open-market insider buys (`edgartools`, Code `P`), Congressional STOCK Act purchases (Bargo free REST API), and a two-stage `yfinance` funnel (Stage 1 batch RVOL spikes -> Stage 2 throttled Unusual Options Activity).
+2. **Polymarket**: Binary YES+NO and NegRisk multi-outcome orderbook arbitrage (CLOB `POST /books` ask depth + Nov 2026 category taker fees) and Data API v2 `SMART_WHALE` / `FRESH_WALLET` entries.
+3. **Kalshi & Cross-Venue Arbitrage**: Kalshi institutional block prints (`is_block_trade=true`), large fills, Polymarket x Kalshi net-of-fees cross-venue arbitrage (both directions + lead/lag divergence), and fuzzy auto-discovery of candidate pairs.
+
+## Quickstart
+
+```bash
+python3.12 -m venv .venv
+source .venv/bin/activate
+pip install -e ".[dev]"
+
+cp .env.example .env
+# Edit .env with your SEC_IDENTITY="Name email@domain.com" (and optional Telegram / Bargo keys)
+
+whale init
+whale doctor
+```
+
+## CLI Commands
+
+```bash
+# Run individual domains in dry-run mode (terminal output, no Telegram sends)
+whale scan --kalshi-only --dry-run
+whale scan --polymarket-only --dry-run
+whale scan --cross-only --discover-pairs --dry-run
+whale scan --stocks-only --dry-run
+
+# Run full multi-domain scan (or skip slow US equity sub-stages)
+whale scan --dry-run
+whale scan --stocks-only --skip-edgar --skip-options
+
+# View offline Rich tables from SQLite (data/tracker.db)
+whale report --days 7
+
+# Run Polymarket Sports Swing-Hedge ("Green-Up") Backtester
+whale backtest-sports --sport nba --max-markets 80 --entry 0.35 --hedge 0.45
+whale backtest-sports --sport nba --max-markets 50 --grid-search
+
+# Grade the wallets behind recent sports fills per sport and show sharp consensus
+# (also runs inside --polymarket-only and the full scan)
+whale scan --sharps-only --dry-run
+
+# Backtest fading in-game price shocks (1-minute bars, gameStartTime -> close)
+whale backtest-reversion --sport nba --max-markets 40 --z 3 --window 10 --hold 15
+whale backtest-reversion --sport nba --max-markets 60 --grid-search
+
+# Launch local FastAPI dashboard (http://127.0.0.1:8000)
+whale serve --host 127.0.0.1 --port 8000
+```
+
+## Confluence & Alert Rules
+
+### US Stocks (7-day rolling window, default alert threshold >= 50)
+- **Insider Open-Market Buy** (Form 4 Code `P` >= `$100,000`): `+30`
+- **Insider Cluster Bonus** (>= 2 distinct insiders within 7 days): `+25`
+- **Congressional Purchase** (midpoint >= `$15,000`, 14d window): `+20`
+- **Multi-Member Bonus** (>= 2 distinct lawmakers within 14 days): `+15`
+- **Equity Volume Anomaly** (RVOL >= 2.0x 20-day avg): `+20`
+- **Unusual Options Activity** (Contract vol >= 500, Vol/OI >= 2.0x, est. premium >= `$50,000`): `+35`
+
+### Prediction Markets Telegram Triggers
+- **Polymarket Arb**: `TAKER_OK` with net edge >= 1.0% and executable depth >= `$500`
+- **Polymarket Whale**: `SMART_WHALE` or `FRESH_WALLET` taker fill >= `$15,000`
+- **Kalshi Whale**: Institutional `is_block_trade=1` or single print >= `$15,000`
+- **Cross-Venue**: `TAKER_ARB` >= 0.5% net edge, or `LEAD_LAG_SIGNAL` >= 4c YES-ask divergence
+- **Sports Sharp Consensus**: >= 3 `SHARP` wallets net long the same outcome within 24h, >= `$2,000` combined, opposing sharp money <= 25%. Re-alerts only when another sharp joins.
+
+### Sports Sharp Grading
+A wallet is graded **per sport** on its resolved Data API v2 positions (`CLOSED` + `REDEEMABLE`, so unredeemed losers count; positions under `$20` cost are ignored). League comes from the event-slug prefix matched against Gamma `/sports`.
+- `SHARP`: >= 25 bets, shrunk ROI (`roi * n / (n + 25)`) >= 3%, and t-stat on per-bet returns >= 2.0
+- `NO_EDGE`: >= 25 bets but fails either bar. `UNPROVEN`: fewer than 25 bets
+- Grades are cached in `wallet_sport_grades` for 24h; at most 25 new wallets are graded per run (`SHARP_*` settings in `config.py`)
+- This grades the record, not the future: walk-forward studies of copying past-profit wallets lost money, so treat consensus as a signal to verify, not a bet to copy
+
+## Verified Cross-Venue Pairs (`data/cross_pairs.json`)
+
+Use `whale scan --cross-only --discover-pairs --dry-run` to populate `cross_candidates` in SQLite. Manually inspect both venues' resolution rules before adding verified pairs into `data/cross_pairs.json`.
+
+## 24/7 Cloud Execution (GitHub Actions)
+
+The included [scan.yml](.github/workflows/scan.yml) workflow runs 24/7 on GitHub Actions free-tier minutes (~1,790 mins/month, under the 2,000-min private repo limit):
+
+- **Schedule**: Every 30 minutes 24/7 (`0,30 * * * *`) plus every 15 minutes during US market hours (`15,45 13-21 * * 1-5`).
+- **Auto Market-Hours Routing**: Checks `TZ="America/New_York"` (`Mon-Fri 09:30-16:30 ET`, auto-handling EST/EDT) to run full `whale scan` when US markets are open and `--polymarket-only --kalshi-only --cross-only` off-hours.
+- **SQLite Persistence**: Restores `data/tracker.db` via `actions/cache/restore@v4`, executes `PRAGMA wal_checkpoint(TRUNCATE);` in `if: always()`, and saves via `actions/cache/save@v4` so alert deduplication (`sent_alerts`) persists across runs.
+- **Manual Triggers**: Run anytime from GitHub **Actions -> Whale Tracker 24/7 Scan -> Run workflow** with `mode` (`auto`, `all`, `stocks-only`, `polymarket-only`, `kalshi-only`, `cross-only`) and `dry_run`.
+
+### GitHub Secrets Setup
+
+In your GitHub repository go to **Settings -> Secrets and variables -> Actions** and add:
+
+| Secret | Required? | Description |
+| --- | --- | --- |
+| `SEC_IDENTITY` | Recommended | SEC EDGAR fair-access User-Agent (`Your Name you@example.com`) |
+| `TELEGRAM_BOT_TOKEN` | Optional | Bot token from `@BotFather` (leave unset for dry-run logs) |
+| `TELEGRAM_CHAT_ID` | Optional | Target chat/channel ID for Telegram alerts |
+| `BARGO_API_KEY` | Optional | Free key from Bargo for higher Congress STOCK Act rate limits |
+| `PMDATA_API_KEY` | Optional | Key for PMData L2 Parquet caching |
+
+## Automated Local Scheduling
+
+Run Polymarket/Kalshi/Cross-Venue every 5-15 minutes 24/7, and US Stocks during US market hours (09:30-16:30 ET Mon-Fri).
+
+### macOS (`cron` or `launchd`)
+
+`crontab -e` example:
+```cron
+# Polymarket + Kalshi + Cross-Venue every 10 minutes 24/7
+*/10 * * * * cd /path/to/us-whale-tracker && .venv/bin/whale scan --polymarket-only >> /tmp/whale-pm.log 2>&1
+*/10 * * * * cd /path/to/us-whale-tracker && .venv/bin/whale scan --kalshi-only --cross-only >> /tmp/whale-kalshi.log 2>&1
+
+# US Stocks every 30 mins Mon-Fri (adjust hours to your local timezone vs US Eastern)
+*/30 9-16 * * 1-5 cd /path/to/us-whale-tracker && .venv/bin/whale scan --stocks-only >> /tmp/whale-stocks.log 2>&1
+```
+
+Or a `launchd` plist (`~/Library/LaunchAgents/com.whaletracker.pm.plist`):
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.whaletracker.pm</string>
+  <key>WorkingDirectory</key><string>/path/to/us-whale-tracker</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/path/to/us-whale-tracker/.venv/bin/whale</string>
+    <string>scan</string>
+    <string>--polymarket-only</string>
+    <string>--kalshi-only</string>
+  </array>
+  <key>StartInterval</key><integer>600</integer>
+  <key>StandardOutPath</key><string>/tmp/whale-pm.log</string>
+  <key>StandardErrorPath</key><string>/tmp/whale-pm.err.log</string>
+</dict>
+</plist>
+```
+
+### Windows Task Scheduler
+
+Create two scheduled tasks via PowerShell or Task Scheduler GUI:
+
+1. **Prediction Markets (24/7 every 10 mins)**:
+   - Program/script: `C:\path\to\us-whale-tracker\.venv\Scripts\whale.exe`
+   - Arguments: `scan --polymarket-only --kalshi-only --cross-only`
+   - Start in: `C:\path\to\us-whale-tracker`
+   - Trigger: Daily, repeat every 10 minutes indefinitely.
+
+2. **US Equities (Market hours)**:
+   - Program/script: `C:\path\to\us-whale-tracker\.venv\Scripts\whale.exe`
+   - Arguments: `scan --stocks-only`
+   - Start in: `C:\path\to\us-whale-tracker`
+   - Trigger: Weekly Mon-Fri starting 09:30 ET, repeat every 30 minutes for duration 7 hours.
+
+## Testing
+
+```bash
+pytest -v
+```

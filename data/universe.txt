@@ -1,0 +1,66 @@
+# Mega-cap Tech
+AAPL
+MSFT
+NVDA
+AMZN
+GOOGL
+META
+TSLA
+ORCL
+CRM
+NFLX
+ADBE
+PLTR
+# Semiconductors
+AMD
+AVGO
+TSM
+QCOM
+MU
+INTC
+ASML
+MRVL
+AMAT
+LRCX
+# Financials
+JPM
+BAC
+GS
+MS
+WFC
+C
+BLK
+V
+MA
+SCHW
+# Biotech & Healthcare
+LLY
+UNH
+JNJ
+ABBV
+MRK
+AMGN
+GILD
+REGN
+VRTX
+MRNA
+# Industrials, Energy, Consumer & High-Beta
+XOM
+CVX
+CAT
+BA
+LMT
+GE
+WMT
+COST
+HD
+DIS
+COIN
+MSTR
+# Broad & Sector ETFs
+SPY
+QQQ
+IWM
+DIA
+XLF
+SMH

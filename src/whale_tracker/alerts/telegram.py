@@ -1,0 +1,86 @@
+import html
+from typing import Any
+
+import httpx
+
+from whale_tracker.config import settings
+from whale_tracker.scoring import TickerScore
+
+
+def format_alert_html(ts: TickerScore) -> str:
+    lines = [f"<b>WHALE CONFLUENCE: ${html.escape(ts.ticker)} (Score: {ts.score})</b>", ""]
+    for reason in ts.reasons:
+        lines.append(f"• {html.escape(reason)}")
+    return "\n".join(lines)
+
+
+def format_pm_arb_html(row: dict[str, Any]) -> str:
+    title = html.escape(str(row.get("title") or row.get("event_slug") or ""))
+    return (
+        f"<b>POLYMARKET ARB [{html.escape(str(row['execution_mode']))}]</b>\n"
+        f"{title}\n"
+        f"Type: {html.escape(str(row['arb_type']))} ({row['legs']} legs)\n"
+        f"Gross/Net Cost: ${row['gross_cost']:.4f} / ${row['net_cost']:.4f}\n"
+        f"Net Edge: <b>{row['net_edge_pct']:.2f}%</b> | Depth: ${row['max_usd_capacity']:,.2f}"
+    )
+
+
+def format_pm_whale_html(row: dict[str, Any]) -> str:
+    title = html.escape(str(row.get("title") or ""))
+    wallet = html.escape(str(row.get("wallet") or "")[:12])
+    return (
+        f"<b>POLYMARKET {html.escape(str(row['wallet_tag']))}</b>\n"
+        f"{title} ({html.escape(str(row.get('outcome') or ''))})\n"
+        f"Side: {html.escape(str(row['side']))} @ ${row['price']:.4f} | Notional: <b>${row['notional_usd']:,.2f}</b>\n"
+        f"Wallet: <code>{wallet}...</code> | PnL: ${row['wallet_pnl_usd']:,.2f}"
+    )
+
+
+def format_sharp_consensus_html(row: dict[str, Any]) -> str:
+    title = html.escape(str(row.get("title") or ""))
+    return (
+        f"<b>SPORTS SHARP CONSENSUS ({html.escape(str(row.get('sport') or '').upper())})</b>\n"
+        f"{title}\n"
+        f"Outcome: <b>{html.escape(str(row.get('outcome') or ''))}</b> | "
+        f"{row['sharp_wallets']} sharp wallets net long ${row['sharp_usd']:,.0f} @ avg ${row['avg_price']:.3f}\n"
+        f"Opposing sharp money: ${row['opposing_usd']:,.0f}"
+    )
+
+
+def format_kalshi_whale_html(row: dict[str, Any]) -> str:
+    kind = "INSTITUTIONAL BLOCK" if row.get("is_block_trade") else "WHALE PRINT"
+    return (
+        f"<b>KALSHI {kind}: {html.escape(str(row['ticker']))}</b>\n"
+        f"Side: {html.escape(str(row['taker_side']))} @ ${row['price']:.4f}\n"
+        f"Contracts: {row['contracts']:,.0f} | Notional: <b>${row['notional_usd']:,.2f}</b>"
+    )
+
+
+def format_cross_arb_html(row: dict[str, Any]) -> str:
+    return (
+        f"<b>CROSS-VENUE {html.escape(str(row['signal_mode']))}: {html.escape(str(row['label']))}</b>\n"
+        f"Direction: {html.escape(str(row['direction']))}\n"
+        f"Poly YES: ${row['poly_yes_ask']:.4f} | Kalshi YES: ${row['kalshi_yes_ask']:.4f} (Div: {row['divergence_cents']:.1f}c)\n"
+        f"Net Edge: <b>{row['net_edge_pct']:.2f}%</b> | Depth: ${row['max_usd_capacity']:,.2f}"
+    )
+
+
+def send_telegram_message(html_text: str) -> bool:
+    if not (settings.telegram_bot_token and settings.telegram_chat_id):
+        return False
+
+    url = f"https://api.telegram.org/bot{settings.telegram_bot_token}/sendMessage"
+    payload = {
+        "chat_id": settings.telegram_chat_id,
+        "text": html_text,
+        "parse_mode": "HTML",
+        "disable_web_page_preview": True,
+    }
+    with httpx.Client(timeout=15.0) as client:
+        resp = client.post(url, json=payload)
+        resp.raise_for_status()
+    return True
+
+
+def send_telegram_alert(ts: TickerScore) -> bool:
+    return send_telegram_message(format_alert_html(ts))

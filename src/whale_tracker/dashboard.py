@@ -1,0 +1,133 @@
+from fastapi import FastAPI
+from fastapi.responses import HTMLResponse
+
+from whale_tracker.config import settings
+from whale_tracker.dashboard_ui import DASHBOARD_HTML
+from whale_tracker.db import Database
+from whale_tracker.scoring import compute_confluence_scores
+
+app = FastAPI(title="Whale, Polymarket & Kalshi Radar")
+db = Database(settings.db_path)
+
+COUNT_TABLES = (
+    "insider_trades",
+    "congress_trades",
+    "volume_anomalies",
+    "options_anomalies",
+    "polymarket_arbs",
+    "polymarket_whales",
+    "kalshi_whales",
+    "cross_venue_arbs",
+    "cross_candidates",
+    "sports_backtest_runs",
+    "sent_alerts",
+)
+
+
+@app.get("/api/overview")
+def get_overview() -> dict:
+    db.init_schema()
+    stock_scores = [
+        {"ticker": s.ticker, "score": s.score, "reasons": s.reasons}
+        for s in compute_confluence_scores(db, lookback_days=7)[:30]
+    ]
+    with db.connect() as conn:
+        pm_arbs = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT * FROM polymarket_arbs ORDER BY created_at DESC, net_edge_pct DESC LIMIT 30"
+            ).fetchall()
+        ]
+        pm_whales = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT * FROM polymarket_whales ORDER BY created_at DESC, notional_usd DESC LIMIT 40"
+            ).fetchall()
+        ]
+        kalshi_whales = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT * FROM kalshi_whales ORDER BY created_at DESC, is_block_trade DESC, notional_usd DESC LIMIT 40"
+            ).fetchall()
+        ]
+        cross_arbs = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT * FROM cross_venue_arbs ORDER BY created_at DESC, net_edge_pct DESC LIMIT 30"
+            ).fetchall()
+        ]
+        cross_candidates = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT * FROM cross_candidates ORDER BY similarity DESC LIMIT 30"
+            ).fetchall()
+        ]
+    return {
+        "stocks": stock_scores,
+        "pm_arbs": pm_arbs,
+        "pm_whales": pm_whales,
+        "kalshi_whales": kalshi_whales,
+        "cross_arbs": cross_arbs,
+        "cross_candidates": cross_candidates,
+    }
+
+
+@app.get("/api/feeds")
+def get_feeds() -> dict:
+    """Return detailed US Equity signal rows, sent alerts, and table counts for the UI."""
+    db.init_schema()
+    with db.connect() as conn:
+        insiders = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT * FROM insider_trades ORDER BY filing_date DESC, value_usd DESC LIMIT 50"
+            ).fetchall()
+        ]
+        congress = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT * FROM congress_trades ORDER BY disclosure_date DESC, amount_mid_usd DESC LIMIT 60"
+            ).fetchall()
+        ]
+        rvol = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT * FROM volume_anomalies ORDER BY trade_date DESC, rvol DESC LIMIT 40"
+            ).fetchall()
+        ]
+        uoa = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT * FROM options_anomalies ORDER BY scan_date DESC, est_premium_usd DESC LIMIT 50"
+            ).fetchall()
+        ]
+        alerts = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT * FROM sent_alerts ORDER BY sent_at DESC LIMIT 30"
+            ).fetchall()
+        ]
+        sports_backtests = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT * FROM sports_backtest_runs ORDER BY created_at DESC, maker_pnl DESC LIMIT 40"
+            ).fetchall()
+        ]
+        counts = {
+            table: conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+            for table in COUNT_TABLES
+        }
+    return {
+        "insiders": insiders,
+        "congress": congress,
+        "rvol": rvol,
+        "uoa": uoa,
+        "alerts": alerts,
+        "sports_backtests": sports_backtests,
+        "counts": counts,
+    }
+
+
+@app.get("/", response_class=HTMLResponse)
+def index() -> str:
+    return DASHBOARD_HTML

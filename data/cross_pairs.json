@@ -1,0 +1,9 @@
+[
+  {
+    "label": "Example Verified Pair (replace with live verified tickers)",
+    "kalshi_ticker": "KXFEDDECISION-26DEC-H0",
+    "poly_slug": "fed-decision-in-december",
+    "poly_fee_coeff": 0.01,
+    "invert_yes_no": false
+  }
+]

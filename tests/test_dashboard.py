@@ -1,0 +1,152 @@
+from datetime import date
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from whale_tracker import dashboard
+from whale_tracker.db import Database, make_hash
+
+
+def test_dashboard_routes(tmp_path: Path, monkeypatch) -> None:
+    test_db = Database(tmp_path / "dash.db")
+    test_db.init_schema()
+    monkeypatch.setattr(dashboard, "db", test_db)
+
+    today = date.today().isoformat()
+    test_db.insert_ignore(
+        "insider_trades",
+        [
+            {
+                "dedup_hash": make_hash("DASH1", "MSFT", "Satya"),
+                "ticker": "MSFT",
+                "insider_name": "Satya",
+                "role": "CEO",
+                "tx_date": today,
+                "filing_date": today,
+                "tx_code": "P",
+                "shares": 500,
+                "price": 420.0,
+                "value_usd": 210000.0,
+                "accession_no": "DASH1",
+            }
+        ],
+    )
+    test_db.insert_ignore(
+        "polymarket_arbs",
+        [
+            {
+                "dedup_hash": make_hash("PM_ARB_BIN", "cond1", 0.96),
+                "arb_type": "BINARY_YES_NO",
+                "event_slug": "test-event",
+                "title": "Test Market?",
+                "legs": 2,
+                "gross_cost": 0.95,
+                "taker_fee": 0.01,
+                "net_cost": 0.96,
+                "gross_edge_pct": 5.0,
+                "net_edge_pct": 4.0,
+                "max_usd_capacity": 1200.0,
+                "execution_mode": "TAKER_OK",
+            }
+        ],
+    )
+    test_db.insert_ignore(
+        "polymarket_whales",
+        [
+            {
+                "dedup_hash": make_hash("PM_WHALE", "tx1"),
+                "wallet": "0x1234567890abcdef",
+                "wallet_tag": "SMART_WHALE",
+                "wallet_pnl_usd": 45000.0,
+                "wallet_positions": 12,
+                "condition_id": "cond1",
+                "title": "Test Market?",
+                "outcome": "Yes",
+                "side": "BUY",
+                "price": 0.65,
+                "notional_usd": 25000.0,
+                "trade_ts": "2026-11-29T00:00:00Z",
+            }
+        ],
+    )
+    test_db.insert_ignore(
+        "kalshi_whales",
+        [
+            {
+                "dedup_hash": make_hash("KALSHI_WHALE", "kt1"),
+                "ticker": "KXTEST-26",
+                "trade_id": "kt1",
+                "taker_side": "YES",
+                "price": 0.55,
+                "contracts": 40000,
+                "notional_usd": 22000.0,
+                "is_block_trade": 1,
+                "trade_ts": "2026-11-29T00:00:00Z",
+            }
+        ],
+    )
+    test_db.insert_ignore(
+        "cross_venue_arbs",
+        [
+            {
+                "dedup_hash": make_hash("CROSS_ARB", "KXTEST-26"),
+                "label": "Test Pair",
+                "kalshi_ticker": "KXTEST-26",
+                "poly_slug": "test-event",
+                "direction": "BUY_POLY_YES__KALSHI_NO",
+                "poly_yes_ask": 0.45,
+                "kalshi_yes_ask": 0.52,
+                "divergence_cents": 7.0,
+                "gross_cost": 0.93,
+                "total_fee": 0.02,
+                "net_edge_pct": 5.0,
+                "max_usd_capacity": 800.0,
+                "signal_mode": "TAKER_ARB",
+            }
+        ],
+    )
+    test_db.insert_ignore(
+        "cross_candidates",
+        [
+            {
+                "dedup_hash": make_hash("CROSS_CAND", "KXTEST-26", "cond1"),
+                "kalshi_ticker": "KXTEST-26",
+                "kalshi_title": "Test Question",
+                "poly_condition_id": "cond1",
+                "poly_slug": "test-event",
+                "poly_title": "Test Question",
+                "similarity": 95.0,
+            }
+        ],
+    )
+
+    client = TestClient(dashboard.app)
+    html_resp = client.get("/")
+    assert html_resp.status_code == 200
+    assert "Whale, Polymarket &amp; Kalshi Radar" in html_resp.text
+
+    api_resp = client.get("/api/overview")
+    assert api_resp.status_code == 200
+    payload = api_resp.json()
+    expected_keys = {
+        "stocks",
+        "pm_arbs",
+        "pm_whales",
+        "kalshi_whales",
+        "cross_arbs",
+        "cross_candidates",
+    }
+    assert set(payload.keys()) == expected_keys
+    assert payload["stocks"][0]["ticker"] == "MSFT"
+    assert len(payload["pm_arbs"]) == 1
+    assert len(payload["pm_whales"]) == 1
+    assert len(payload["kalshi_whales"]) == 1
+    assert len(payload["cross_arbs"]) == 1
+    assert len(payload["cross_candidates"]) == 1
+
+    feeds_resp = client.get("/api/feeds")
+    assert feeds_resp.status_code == 200
+    feeds = feeds_resp.json()
+    assert set(feeds.keys()) == {"insiders", "congress", "rvol", "uoa", "alerts", "sports_backtests", "counts"}
+    assert feeds["counts"]["insider_trades"] == 1
+    assert feeds["insiders"][0]["ticker"] == "MSFT"

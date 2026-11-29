@@ -1,0 +1,130 @@
+name: Whale Tracker 24/7 Scan
+
+on:
+  schedule:
+    # 24/7 every 30 minutes (Polymarket & Kalshi always; full US stocks during NY market hours)
+    - cron: "0,30 * * * *"
+    # Extra 15-minute cadence across US market hours (covers both EDT and EST windows Mon-Fri)
+    - cron: "15,45 13-21 * * 1-5"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Scanner mode to run"
+        required: false
+        default: "auto"
+        type: choice
+        options:
+          - auto
+          - all
+          - stocks-only
+          - polymarket-only
+          - kalshi-only
+          - cross-only
+      dry_run:
+        description: "Print alerts without sending Telegram messages"
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: whale-tracker-scan
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install us-whale-tracker
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e .
+
+      - name: Restore SQLite database cache
+        uses: actions/cache/restore@v4
+        with:
+          path: data/tracker.db
+          key: tracker-db-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            tracker-db-
+
+      - name: Initialize SQLite WAL schema
+        env:
+          SEC_IDENTITY: ${{ secrets.SEC_IDENTITY || 'WhaleTracker github-actions@example.com' }}
+        run: whale init
+
+      - name: Run whale scan
+        env:
+          SEC_IDENTITY: ${{ secrets.SEC_IDENTITY || 'WhaleTracker github-actions@example.com' }}
+          BARGO_API_KEY: ${{ secrets.BARGO_API_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          PMDATA_API_KEY: ${{ secrets.PMDATA_API_KEY }}
+        run: |
+          MODE="${{ inputs.mode || 'auto' }}"
+          DRY_FLAG=""
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            DRY_FLAG="--dry-run"
+          fi
+
+          case "$MODE" in
+            all)
+              whale scan $DRY_FLAG
+              ;;
+            stocks-only)
+              whale scan --stocks-only $DRY_FLAG
+              ;;
+            polymarket-only)
+              whale scan --polymarket-only $DRY_FLAG
+              ;;
+            kalshi-only)
+              whale scan --kalshi-only $DRY_FLAG
+              ;;
+            cross-only)
+              whale scan --cross-only $DRY_FLAG
+              ;;
+            auto)
+              DOW=$(TZ="America/New_York" date +%u)
+              HOUR=$((10#$(TZ="America/New_York" date +%H)))
+              MIN=$((10#$(TZ="America/New_York" date +%M)))
+              NOW_MINS=$((HOUR * 60 + MIN))
+              if [ "$DOW" -le 5 ] && [ "$NOW_MINS" -ge 570 ] && [ "$NOW_MINS" -le 990 ]; then
+                echo "US market hours open in America/New_York (DOW=$DOW, mins=$NOW_MINS) -> full scan"
+                whale scan $DRY_FLAG
+              else
+                echo "Outside US market hours in America/New_York (DOW=$DOW, mins=$NOW_MINS) -> prediction markets scan"
+                whale scan --polymarket-only --kalshi-only --cross-only $DRY_FLAG
+              fi
+              ;;
+            *)
+              echo "Unknown mode: $MODE"
+              exit 1
+              ;;
+          esac
+
+      - name: Checkpoint SQLite WAL
+        if: always()
+        run: |
+          if [ -f data/tracker.db ]; then
+            python -c "import sqlite3; conn = sqlite3.connect('data/tracker.db'); conn.execute('PRAGMA wal_checkpoint(TRUNCATE);'); conn.close()"
+          fi
+
+      - name: Save SQLite database cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: data/tracker.db
+          key: tracker-db-${{ github.run_id }}-${{ github.run_attempt }}

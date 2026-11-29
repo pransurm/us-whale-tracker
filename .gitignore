@@ -1,0 +1,28 @@
+# Python / Virtualenvs
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+
+# Environment & Secrets
+.env
+.env.local
+
+# Local SQLite database & runtime data
+data/tracker.db
+data/tracker.db-wal
+data/tracker.db-shm
+data/l2_cache/*.parquet
+*.db
+*.db-wal
+*.db-shm
+
+# OS / Editor
+.DS_Store
+.vscode/
+.idea/
