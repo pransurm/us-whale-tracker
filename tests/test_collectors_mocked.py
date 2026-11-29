@@ -388,6 +388,10 @@ def test_cli_init_scan_resilience_and_report(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(cli, "scan_weather_edges", lambda: ([], {"markets": 0, "priced": 0, "skipped": {}, "errors": {}}))
     monkeypatch.setattr(cli, "scan_kalshi_whales", lambda **kw: (_ for _ in ()).throw(httpx.ConnectTimeout("timeout")))
     monkeypatch.setattr(cli, "evaluate_verified_cross_pairs", lambda *a, **kw: [])
+    monkeypatch.setattr(cli, "scan_sniper", lambda: (_ for _ in ()).throw(httpx.ReadTimeout("timeout")))
+    monkeypatch.setattr(cli, "scan_insider_timing", lambda db, since_ts=None: ([], {"trades": 0, "late_large": 0, "low_p": 0, "max_ts": None}))
+    monkeypatch.setattr(cli, "scan_btc5m", lambda: ([], {"votes": {}, "decision": None}))
+    monkeypatch.setattr(cli, "settle_strategy_signals", lambda db: 0)
 
     runner = CliRunner()
     res_init = runner.invoke(cli.app, ["init"])

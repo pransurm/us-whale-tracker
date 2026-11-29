@@ -47,7 +47,7 @@ def test_paper_summary_by_strategy(tmp_path: Path) -> None:
     _seed(db)
 
     positions = paper_positions(db)
-    assert [p["strategy"] for p in positions] == ["sharps:cs2", "sharps:nba", "weather:range:no", "sharps:nba", "weather:exact:no", "sharps:cs2"]
+    assert [p["strategy"] for p in positions] == ["sharps:cs2", "sharps:nba", "weather-normal:range:no", "sharps:nba", "weather-normal:exact:no", "sharps:cs2"]
     assert positions[0]["result"] == "NO_FILL"
     assert positions[-1]["entry"] == 0.5  # no signal price yet -> sharps' average
 
@@ -65,7 +65,7 @@ def test_paper_summary_by_strategy(tmp_path: Path) -> None:
 
     nba = next(r for r in s["strategies"] if r["strategy"] == "sharps:nba")
     assert (nba["wins"], nba["losses"], nba["win_rate"], nba["breakeven_rate"]) == (1, 1, 50.0, 55.0)
-    assert {f["strategy"] for f in s["families"]} == {"sharps", "weather"}
+    assert {f["strategy"] for f in s["families"]} == {"sharps", "weather-normal"}
     assert len(s["open_positions"]) == 2 and len(s["recent_closed"]) == 3
 
 

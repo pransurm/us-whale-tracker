@@ -7,6 +7,7 @@ from whale_tracker.collectors.weather import weather_track_record
 from whale_tracker.config import settings
 from whale_tracker.dashboard_ui import DASHBOARD_HTML
 from whale_tracker.db import Database
+from whale_tracker.collectors.strategy_ledger import latest_backtests, strategy_track_record
 from whale_tracker.paper import paper_summary
 from whale_tracker.scoring import compute_confluence_scores
 
@@ -180,12 +181,49 @@ def get_weather() -> dict:
                 "SELECT * FROM weather_signals ORDER BY first_seen_ts DESC, net_edge DESC LIMIT 60"
             ).fetchall()
         ]
-    return {"signals": signals, "record": weather_track_record(db)}
+        ensemble = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT * FROM weather_ensemble_signals ORDER BY first_seen_ts DESC, net_edge DESC LIMIT 60"
+            ).fetchall()
+        ]
+    for row in signals:
+        row["model"] = "normal"
+    for row in ensemble:
+        row["model"] = "ensemble"
+    return {
+        "signals": signals,
+        "record": weather_track_record(db),
+        "ensemble_signals": ensemble,
+        "ensemble_record": weather_track_record(db, "ensemble"),
+    }
+
+
+@app.get("/api/strategies")
+def get_strategies() -> dict:
+    """Sniper, insider-timing and BTC 5m: forward record, recent signals, latest backtests, timing wallets."""
+    db.init_schema()
+    with db.connect() as conn:
+        signals = [
+            dict(r) for r in conn.execute("SELECT * FROM strategy_signals ORDER BY opened_ts DESC LIMIT 80").fetchall()
+        ]
+        wallets = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT * FROM wallet_timing WHERE late_large_bets > 0 ORDER BY p_value ASC, late_large_bets DESC LIMIT 40"
+            ).fetchall()
+        ]
+    return {
+        "record": strategy_track_record(db),
+        "signals": signals,
+        "backtests": latest_backtests(db),
+        "timing_wallets": wallets,
+    }
 
 
 @app.get("/api/paper")
 def get_paper() -> dict:
-    """Paper-trading account across sharp and weather signal strategies."""
+    """Paper-trading account across every signal strategy."""
     db.init_schema()
     return paper_summary(db)
 

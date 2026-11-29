@@ -198,5 +198,5 @@ def test_dashboard_tabs_and_sports_api(tmp_path: Path, monkeypatch) -> None:
 
     wx = client.get("/api/weather")
     assert wx.status_code == 200
-    assert set(wx.json()) == {"signals", "record"}
+    assert set(wx.json()) == {"signals", "record", "ensemble_signals", "ensemble_record"}
     assert wx.json()["record"]["signals"] == 0

@@ -44,6 +44,16 @@ from whale_tracker.collectors.weather import (
     settle_weather_signals,
     weather_track_record,
 )
+from whale_tracker.collectors.btc5m import backtest_btc5m, scan_btc5m
+from whale_tracker.collectors.insider_timing import scan_insider_timing
+from whale_tracker.collectors.sniper import backtest_sniper, scan_sniper
+from whale_tracker.collectors.strategy_ledger import (
+    latest_backtests,
+    record_strategy_signals,
+    settle_strategy_signals,
+    store_backtest_run,
+    strategy_track_record,
+)
 from whale_tracker.config import settings
 from whale_tracker.db import Database
 from whale_tracker.scoring import (
@@ -269,6 +279,7 @@ def _render_sports_extension_tables(db: Database, days: int = 7) -> None:
     console.print(t_sc)
     _render_sharp_record_table(db)
     _render_weather_tables(db)
+    _render_strategy_tables(db)
     _render_paper(db, 10_000.0)
 
     since_ts = int((datetime.now(timezone.utc) - timedelta(days=days)).timestamp())
@@ -531,8 +542,10 @@ def _run_weather_scan(db: Database) -> list[dict[str, Any]]:
         signals, stats = scan_weather_edges()
         new = record_weather_signals(db, signals)
         console.print(
-            f"[cyan]Weather Edges:[/cyan] {stats['markets']} temperature markets, priced {stats['priced']}, "
-            f"{len(signals)} edges, {new} newly tracked"
+            f"[cyan]Weather Edges:[/cyan] {stats['markets']} temperature markets, priced {stats['priced']} "
+            f"(ensemble {stats.get('priced_ensemble', 0)}), "
+            f"{sum(1 for x in signals if x.get('model') == 'normal')} normal + "
+            f"{sum(1 for x in signals if x.get('model') == 'ensemble')} ensemble edges, {new} newly tracked"
         )
         if stats["skipped"]:
             console.print(f"[cyan]Weather skipped:[/cyan] {stats['skipped']}")
@@ -549,33 +562,95 @@ def _run_weather_scan(db: Database) -> list[dict[str, Any]]:
 
 
 def _render_weather_tables(db: Database) -> None:
-    with db.connect() as conn:
-        rows = conn.execute(
-            """
-            SELECT city, target_date, metric, bucket, side, entry_ask, model_prob_yes, model_mu, model_sigma, unit,
-                   last_edge, depth_usd, result, pnl_per_100
-            FROM weather_signals ORDER BY first_seen_ts DESC, net_edge DESC LIMIT 15
-            """
-        ).fetchall()
-    t = Table(title="Weather Edges (forecast vs ask, latest 15; unproven model)")
-    for col in ("City", "Date", "Metric", "Bucket", "Buy", "Ask", "Model YES", "Forecast", "Edge", "Depth $", "Result", "PnL/$100"):
-        t.add_column(col, justify="left" if col in ("City", "Date", "Metric", "Bucket", "Buy", "Result") else "right")
-    for r in rows:
+    for model, table in (("normal", "weather_signals"), ("ensemble", "weather_ensemble_signals")):
+        with db.connect() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT city, target_date, metric, bucket, side, entry_ask, model_prob_yes, model_mu, model_sigma, unit,
+                       last_edge, depth_usd, result, pnl_per_100
+                FROM {table} ORDER BY first_seen_ts DESC, net_edge DESC LIMIT 15
+                """
+            ).fetchall()
+        t = Table(title=f"Weather Edges, {model} model (forecast vs ask, latest 15; unproven model)")
+        for col in ("City", "Date", "Metric", "Bucket", "Buy", "Ask", "Model YES", "Forecast", "Edge", "Depth $", "Result", "PnL/$100"):
+            t.add_column(col, justify="left" if col in ("City", "Date", "Metric", "Bucket", "Buy", "Result") else "right")
+        for r in rows:
+            t.add_row(
+                r["city"], r["target_date"], r["metric"], r["bucket"], r["side"], f"{r['entry_ask']:.3f}",
+                f"{r['model_prob_yes'] * 100:.1f}%", f"{r['model_mu']:.1f}±{r['model_sigma']:.1f}°{r['unit']}",
+                f"{r['last_edge'] * 100:+.1f}c", f"${r['depth_usd']:,.0f}", r["result"],
+                f"${r['pnl_per_100']:+,.2f}" if r["pnl_per_100"] is not None else "-",
+            )
+        console.print(t)
+        rec = weather_track_record(db, model)
+        if rec["wins"] + rec["losses"]:
+            console.print(
+                f"[bold]Weather {model} record:[/bold] {rec['wins']}-{rec['losses']} ({rec['hit_rate']}%), ROI {rec['roi_pct']:+.1f}%, "
+                f"Brier model {rec['brier_model']} vs market {rec['brier_market']} (lower is better), {rec['pending']} pending"
+            )
+        else:
+            console.print(f"[bold]Weather {model} record:[/bold] nothing settled yet, {rec['pending']} pending")
+
+
+def _run_strategies_scan(db: Database) -> None:
+    """Resolution sniper, insider-timing and BTC 5m paper signals, then settle closed ones."""
+    try:
+        sigs, st = scan_sniper()
+        new = record_strategy_signals(db, sigs)
+        console.print(f"[cyan]Resolution Sniper:[/cyan] {st['markets']} markets near close, {len(sigs)} asks at 0.95-0.97, {new} new")
+    except Exception as exc:
+        console.print(f"[red]Sniper scan failed:[/red] {exc}")
+    try:
+        sigs, st = scan_insider_timing(db, since_ts=_since(db, "insider_late"))
+        if st.get("max_ts"):
+            _advance(db, "insider_late", [st["max_ts"]])
+        new = record_strategy_signals(db, sigs)
+        console.print(
+            f"[cyan]Insider Timing:[/cyan] {st['trades']} large fills, {st['late_large']} in the last hour before end, "
+            f"{st['low_p']} by low-p wallets, {new} new signals"
+        )
+    except Exception as exc:
+        console.print(f"[red]Insider-timing scan failed:[/red] {exc}")
+    try:
+        sigs, st = scan_btc5m()
+        new = record_strategy_signals(db, sigs)
+        console.print(f"[cyan]BTC 5m:[/cyan] votes {st.get('votes')}, decision {st.get('decision') or 'none'}, {new} new")
+    except Exception as exc:
+        console.print(f"[red]BTC 5m scan failed:[/red] {exc}")
+    _settle_strategies(db)
+
+
+def _settle_strategies(db: Database) -> None:
+    try:
+        console.print(f"[cyan]Strategy settlement:[/cyan] {settle_strategy_signals(db)} settled")
+    except Exception as exc:
+        console.print(f"[red]Strategy settlement failed:[/red] {exc}")
+
+
+def _render_strategy_tables(db: Database) -> None:
+    t = Table(title="Newer Paper Strategies (forward record, $100 taker per signal)")
+    for col in ("Strategy", "Signals", "Pending", "W-L", "PnL", "Brier (entry px)"):
+        t.add_column(col, justify="left" if col == "Strategy" else "right")
+    for r in strategy_track_record(db):
         t.add_row(
-            r["city"], r["target_date"], r["metric"], r["bucket"], r["side"], f"{r['entry_ask']:.3f}",
-            f"{r['model_prob_yes'] * 100:.1f}%", f"{r['model_mu']:.1f}±{r['model_sigma']:.1f}°{r['unit']}",
-            f"{r['last_edge'] * 100:+.1f}c", f"${r['depth_usd']:,.0f}", r["result"],
-            f"${r['pnl_per_100']:+,.2f}" if r["pnl_per_100"] is not None else "-",
+            r["strategy"], str(r["signals"]), str(r["pending"]), f"{r['wins']}-{r['losses']}",
+            f"${r['pnl_usd']:+,.2f}", "-" if r["brier_market"] is None else f"{r['brier_market']:.4f}",
         )
     console.print(t)
-    rec = weather_track_record(db)
-    if rec["wins"] + rec["losses"]:
-        console.print(
-            f"[bold]Weather record:[/bold] {rec['wins']}-{rec['losses']} ({rec['hit_rate']}%), ROI {rec['roi_pct']:+.1f}%, "
-            f"Brier model {rec['brier_model']} vs market {rec['brier_market']} (lower is better), {rec['pending']} pending"
-        )
-    else:
-        console.print(f"[bold]Weather record:[/bold] nothing settled yet, {rec['pending']} pending")
+    runs = latest_backtests(db)
+    if runs:
+        b = Table(title="Latest Strategy Backtests (after fees and slippage)")
+        for col in ("Strategy", "Trades", "Win %", "Break-even %", "ROI", "t", "Worst loss", "Run at"):
+            b.add_column(col, justify="left" if col in ("Strategy", "Run at") else "right")
+        for r in runs:
+            sm = r["summary"]
+            b.add_row(
+                r["strategy"], str(r["trades"]), "-" if r["win_rate"] is None else f"{r['win_rate']:.1f}%",
+                "-" if r["breakeven_rate"] is None else f"{r['breakeven_rate']:.1f}%",
+                "-" if r["roi_pct"] is None else f"{r['roi_pct']:+.2f}%", "-" if r["t_stat"] is None else f"{r['t_stat']:+.2f}",
+                "-" if sm.get("worst_loss") is None else f"${sm['worst_loss']:+.2f}", r["created_at"],
+            )
+        console.print(b)
 
 
 def _run_kalshi_scan(db: Database) -> list[dict[str, Any]]:
@@ -727,6 +802,9 @@ def scan(
     cross_only: bool = typer.Option(False, "--cross-only", help="Run only Cross-Venue arb collectors."),
     sharps_only: bool = typer.Option(False, "--sharps-only", help="Run only the sports sharp-wallet scan."),
     weather_only: bool = typer.Option(False, "--weather-only", help="Run only the daily-temperature edge scan."),
+    strategies_only: bool = typer.Option(
+        False, "--strategies-only", help="Run only the sniper, insider-timing and BTC 5m paper strategies."
+    ),
     discover_pairs: bool = typer.Option(False, "--discover-pairs", help="Fuzzy-discover candidate Poly x Kalshi pairs."),
     skip_edgar: bool = typer.Option(False, "--skip-edgar", help="Skip SEC EDGAR Form 4 scan."),
     skip_congress: bool = typer.Option(False, "--skip-congress", help="Skip Bargo Congress scan."),
@@ -737,7 +815,8 @@ def scan(
     db = _get_db()
     db.init_schema()
 
-    any_only = stocks_only or polymarket_only or kalshi_only or cross_only or sharps_only or weather_only
+    any_only = stocks_only or polymarket_only or kalshi_only or cross_only or sharps_only or weather_only or strategies_only
+    run_strategies = strategies_only or polymarket_only or not any_only
     run_stocks = stocks_only or not any_only
     run_poly = polymarket_only or not any_only
     run_sharps = sharps_only or polymarket_only or not any_only
@@ -751,6 +830,8 @@ def scan(
     pm_arbs, pm_whales = _run_polymarket_scan(db) if run_poly else ([], [])
     sharp_signals = _run_sharps_scan(db) if run_sharps else []
     weather_signals = _run_weather_scan(db) if run_weather else []
+    if run_strategies:
+        _run_strategies_scan(db)
     k_whales = _run_kalshi_scan(db) if run_kalshi else []
     cross_arbs = _run_cross_scan(db, discover_pairs=discover_pairs) if run_cross else []
 
@@ -882,6 +963,79 @@ def backtest_reversion(
         console.print("[yellow]Grid results are in-sample: the best row is optimistic until confirmed on new games.[/yellow]")
 
 
+def _render_backtest(name: str, res: dict[str, Any], groups: dict[str, dict[str, Any]]) -> None:
+    t = Table(title=f"{name} backtest (after taker fee and slippage)")
+    for col in ("Group", "Trades", "Wins", "Win %", "Break-even %", "PnL/$100 each", "ROI/trade", "t", "Worst loss", "Wins to cover it"):
+        t.add_column(col, justify="left" if col == "Group" else "right")
+    for label, st in groups.items():
+        if not st["trades"]:
+            t.add_row(label, "0", *["-"] * 8)
+            continue
+        t.add_row(
+            label, str(st["trades"]), str(st["wins"]), f"{st['win_rate']:.1f}%", f"{st['breakeven_rate']:.1f}%",
+            f"${st['pnl']:+,.2f}", f"{st['roi_pct']:+.2f}%", "-" if st["t_stat"] is None else f"{st['t_stat']:+.2f}",
+            f"${st['worst_loss']:+.2f}", "-" if st["wins_to_cover_loss"] is None else f"{st['wins_to_cover_loss']:.1f}",
+        )
+    console.print(t)
+
+
+def _verdict(st: dict[str, Any]) -> str:
+    if st["trades"] < 30:
+        return f"[yellow]Too few trades ({st['trades']}) to judge.[/yellow]"
+    if st["roi_pct"] > 0 and (st["t_stat"] or 0) >= 2.0:
+        return f"[green]Positive after costs (t={st['t_stat']:+.2f}, n={st['trades']}); confirm out of sample.[/green]"
+    return f"[red]No edge after costs (ROI {st['roi_pct']:+.2f}%/trade, t={st['t_stat']}, n={st['trades']}).[/red]"
+
+
+@app.command(name="backtest-sniper")
+def backtest_sniper_cmd(
+    days: int = typer.Option(14, "--days", help="Closed markets that ended in the last N days."),
+    max_markets: int = typer.Option(600, "--max-markets", help="Highest-volume closed markets to test."),
+    lead_min: int = typer.Option(60, "--lead-min", help="Minutes before close the entry price is taken."),
+    slippage: float = typer.Option(0.005, "--slippage", help="Added to the history price (a mid is not an ask)."),
+) -> None:
+    """Backtest buying 0.95-0.99 outcomes shortly before close and holding to settlement."""
+    db = _get_db()
+    db.init_schema()
+    res = backtest_sniper(days=days, max_markets=max_markets, lead_min=lead_min, slippage=slippage)
+    console.print(f"Markets {res['markets']}, priced {res['priced']}, history errors {res['errors']}")
+    _render_backtest("Resolution sniper", res, {"all": res["all"], **{f"band {k}": v for k, v in res["by_band"].items()}})
+    for w in res["worst"]:
+        console.print(f"  loss: {w['market'][:60]} -> {w['pick']} at {w['entry']:.3f}: ${w['pnl']:+.2f}")
+    console.print(_verdict(res["all"]))
+    store_backtest_run(db, "sniper", res["params"], res["all"])
+
+
+@app.command(name="backtest-btc5m")
+def backtest_btc5m_cmd(
+    days: float = typer.Option(3.0, "--days", help="Past days of 5-minute rounds to replay."),
+    slippage: float = typer.Option(0.01, "--slippage", help="Added to the opening price."),
+    min_agree: int = typer.Option(2, "--min-agree", help="Indicators that must agree."),
+) -> None:
+    """Backtest the BTC 5-minute indicator vote on Coinbase candles and past Polymarket rounds."""
+    db = _get_db()
+    db.init_schema()
+    res = backtest_btc5m(days=days, slippage=slippage, min_agree=min_agree)
+    c = res["counts"]
+    console.print(
+        f"Rounds {c['rounds']}, markets found {c['markets']}, signals {c['signals']}, no price {c['no_price']}, "
+        f"no fill {c['no_fill']}; Up won {res['base_rate_up_pct']}% of rounds"
+    )
+    _render_backtest("BTC 5m", res, {"all": res["all"], "Up": res["by_side"]["Up"], "Down": res["by_side"]["Down"],
+                                     "all, zero slippage": res["zero_slippage"]})
+    console.print(_verdict(res["all"]))
+    store_backtest_run(db, "btc5m", res["params"], res["all"])
+
+
+@app.command()
+def strategies() -> None:
+    """Settle and show the sniper, insider-timing and BTC 5m forward records plus latest backtests."""
+    db = _get_db()
+    db.init_schema()
+    _settle_strategies(db)
+    _render_strategy_tables(db)
+
+
 def _render_paper(db: Database, bankroll: float) -> None:
     s = paper_summary(db, bankroll=bankroll)
     tot = s["total"]
@@ -921,7 +1075,7 @@ def sync(repo: str = typer.Option("", "--repo", help="GitHub repo owner/name (de
 
 @app.command()
 def paper(bankroll: float = typer.Option(10_000.0, "--bankroll", help="Starting paper bankroll in USD.")) -> None:
-    """Show the paper-trading account: every sharp and weather signal as a $100 position, settled after fees."""
+    """Show the paper-trading account: every strategy signal as a $100 position, settled after fees."""
     db = _get_db()
     db.init_schema()
     _update_sharp_record(db)
@@ -929,6 +1083,7 @@ def paper(bankroll: float = typer.Option(10_000.0, "--bankroll", help="Starting 
         console.print(f"[cyan]Weather settlement:[/cyan] {settle_weather_signals(db)} settled")
     except Exception as exc:
         console.print(f"[red]Weather settlement failed:[/red] {exc}")
+    _settle_strategies(db)
     _render_paper(db, bankroll)
 
 

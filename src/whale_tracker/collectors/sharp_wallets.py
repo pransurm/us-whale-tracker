@@ -79,6 +79,22 @@ def _position_pnl(p: dict[str, Any]) -> float:
     return float(p.get("realized_pnl") or 0) + float(p.get("unrealized_pnl") or 0)
 
 
+def win_record_p_value(entries: list[float], wins: int) -> float:
+    """One-sided P(at least ``wins`` wins) if each bet won with probability equal to its entry price.
+
+    Exact Poisson-binomial by dynamic programming; a low value means the wallet won more often than
+    the prices it paid imply, which is what an informed (or insider) bettor looks like."""
+    dist = [1.0]
+    for p in entries:
+        p = min(max(p, 0.0), 1.0)
+        nxt = [0.0] * (len(dist) + 1)
+        for k, mass in enumerate(dist):
+            nxt[k] += mass * (1.0 - p)
+            nxt[k + 1] += mass * p
+        dist = nxt
+    return round(min(1.0, max(0.0, sum(dist[wins:]))), 6) if wins <= len(entries) else 0.0
+
+
 def grade_bets(
     positions: list[dict[str, Any]],
     min_bets: int | None = None,
@@ -94,6 +110,7 @@ def grade_bets(
     pnls: list[float] = []
     returns: list[float] = []
     wins = 0.0
+    entries: list[float] = []
     implied = 0.0
     implied_var = 0.0
     n_resolved = 0
@@ -117,6 +134,7 @@ def grade_bets(
             n_resolved += 1
             wins += 1.0 if final >= 0.99 else 0.0
             implied += entry
+            entries.append(entry)
             implied_var += entry * (1.0 - entry)
 
     n = len(returns)
@@ -148,6 +166,7 @@ def grade_bets(
         "shrunk_roi": round(shrunk_roi, 4),
         "t_stat": round(t_stat, 3),
         "luck_z": round(luck_z, 3),
+        "p_value": win_record_p_value(entries, int(wins)) if entries else 1.0,
         "grade": grade,
     }
 
@@ -180,12 +199,12 @@ def _store_grades(db: Database, wallet: str, grades: dict[str, dict[str, Any]]) 
         conn.executemany(
             """
             INSERT INTO wallet_sport_grades (
-                wallet, sport, n_bets, n_resolved, cost_usd, pnl_usd, roi, shrunk_roi, t_stat, luck_z, grade, graded_at
+                wallet, sport, n_bets, n_resolved, cost_usd, pnl_usd, roi, shrunk_roi, t_stat, luck_z, p_value, grade, graded_at
             ) VALUES (
-                :wallet, :sport, :n_bets, :n_resolved, :cost_usd, :pnl_usd, :roi, :shrunk_roi, :t_stat, :luck_z, :grade, :graded_at
+                :wallet, :sport, :n_bets, :n_resolved, :cost_usd, :pnl_usd, :roi, :shrunk_roi, :t_stat, :luck_z, :p_value, :grade, :graded_at
             )
             """,
-            [{"wallet": wallet, "sport": sp, "graded_at": now, **g} for sp, g in grades.items()],
+            [{"wallet": wallet, "sport": sp, "graded_at": now, "p_value": None, **g} for sp, g in grades.items()],
         )
 
 

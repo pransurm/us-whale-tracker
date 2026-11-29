@@ -52,6 +52,19 @@ whale backtest-reversion --sport nba --max-markets 60 --grid-search
 # (also runs inside --polymarket-only and the full scan)
 whale scan --weather-only --dry-run
 
+# Resolution sniper, insider-timing and BTC 5m paper strategies (also inside --polymarket-only and the full scan)
+whale scan --strategies-only --dry-run
+whale strategies               # settle and show their forward records plus the latest backtests
+
+# Heavy backtests: run on demand, never inside the 5-minute scan. On GitHub they run daily at 03:17 UTC
+# (.github/workflows/backtest.yml), or on demand: gh workflow run backtest.yml -f btc_days=7
+# Results land in the run's job summary and its backtest-results artifact.
+whale backtest-sniper --days 14 --max-markets 800 --lead-min 60 --slippage 0.005
+whale backtest-btc5m --days 3 --slippage 0.01 --min-agree 2
+
+# Paper account across every strategy ($100 flat per signal, $10,000 bankroll)
+whale paper
+
 # Launch local FastAPI dashboard (http://127.0.0.1:8000)
 whale serve --host 127.0.0.1 --port 8000
 ```
@@ -81,6 +94,25 @@ Adapted from [windgeek/polymarket-weather](https://github.com/windgeek/polymarke
 - A signal is the better of YES/NO when model probability minus ask minus the 1% weather fee is >= 5c with >= `$25` at the ask
 - Each signal is settled from Gamma and scored for P&L and Brier score against the market's own price, so you can see whether the forecast beats the crowd
 - Telegram alerts are **off** by default; set `WEATHER_ALERTS=true` (and optionally `WEATHER_ALERT_MIN_EDGE`) once the record justifies it
+
+### Paper Strategies (scan and paper-trade only: no keys, no orders)
+Every strategy below is a flat `$100` taker paper bet per signal, settled from Gamma after that market's own taker fee (`feeSchedule.rate * p * (1 - p)` per share). Entries outside 0.03-0.97 count as `NO_FILL`. They appear in `whale paper`, `whale report`, `whale strategies` and the dashboard's Paper Trading, Weather Edge and Sports Sharps tabs.
+
+| Strategy | Signal | Source of idea |
+|---|---|---|
+| `weather-normal:<bucket>:<side>` | Normal model above | windgeek/polymarket-weather |
+| `weather-ensemble:<bucket>:<side>` | Share of 82 Open-Meteo ensemble members (31 GFS + 51 ECMWF) whose whole-degree value lands in the bucket, add-0.5 smoothed so 0 and 1 never appear | suislanchez/polymarket-kalshi-weather-bot |
+| `sniper:95-97` / `sniper:97-99` | Outcome asked at 0.95-0.97 on a market ending within 3h (or ended in the last 6h and still open), held to settlement | common resolution-sniping idea |
+| `insider-late:all` | Copy a taker BUY of >= `$5,000` placed in the last 60 minutes before the market's `endDate`, at 0.05-0.95, one tick above the fill | suislanchez/polymarket-insider-detector |
+| `insider-late:lowp` | Same, only when the wallet's win record has p < 0.05 over 10+ resolved bets | same |
+| `btc5m:up` / `btc5m:down` | BTC 5-minute Up/Down when 2+ of RSI(14), 1/5/15m momentum, 30m VWAP deviation and SMA(5/20) agree on Coinbase 1-minute candles | — |
+
+Notes:
+- Both weather models price every market; each keeps its own table (`weather_signals`, `weather_ensemble_signals`) and Brier score against the market. Ensemble requests are batched (25 stations per call) with a 30s connect timeout and retries.
+- **Win-record p-value**: exact Poisson-binomial probability of winning at least as often as the wallet did if each bet won at its entry price. It is shown on sharp grades (`wallet_sport_grades.p_value`) and on the wallets behind late bets (`wallet_timing`). Histories that hit the Data API page cap (500 per status) are marked `truncated`: the kept pages over-represent unredeemed winners, so those p-values come out near zero and are never used for `lowp`.
+- Grouping wallets by a shared USDC funding source is **not** built: free public Polygon RPCs cap `eth_getLogs` ranges far below what tracing first deposits needs, so it would need a paid indexer.
+- For sports, `endDate` is near kickoff, so "late" there means just before the game.
+- The 5-minute BTC markets use the 0.05 crypto taker rate for 5m/15m Up/Down (other crypto is 0.01), read from each market's `feeSchedule`.
 
 ### Sports Sharp Grading
 A wallet is graded **per sport** on its resolved Data API v2 positions (`CLOSED` + `REDEEMABLE`, so unredeemed losers count; positions under `$20` cost are ignored). League comes from the event-slug prefix matched against Gamma `/sports`.
