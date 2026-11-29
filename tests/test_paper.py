@@ -80,3 +80,22 @@ def test_paper_api_and_tab(tmp_path: Path, monkeypatch) -> None:
     _seed(db)
     full = client.get("/api/paper").json()
     assert full["total"]["closed"] == 3
+
+
+def test_paper_summary_without_btc5m_view(tmp_path: Path) -> None:
+    from whale_tracker.collectors.strategy_ledger import record_strategy_signals
+
+    db = Database(tmp_path / "v.db")
+    db.init_schema()
+    _seed(db)
+    sig = {"family": "btc5m", "condition_id": "0xb", "token_id": "t", "market": "BTC", "pick": "Up", "entry": 0.5,
+           "fee_coeff": 0.05, "end_ts": None, "model_prob": None, "detail": None}
+    record_strategy_signals(db, [{**sig, "strategy": "btc5m:up", "signal_key": "1"}])
+    with db.connect() as conn:
+        conn.execute("UPDATE strategy_signals SET result = 'LOSS', pnl_per_100 = -101.25, resolved_at = '2026-11-29 13:00:00'")
+    full = paper_summary(db, bankroll=1_000)
+    without = full["views"]["without_btc5m"]
+    assert "btc5m" in {f["strategy"] for f in full["families"]}
+    assert "btc5m" not in {f["strategy"] for f in without["families"]} and "views" not in without
+    assert without["total"]["pnl"] == pytest.approx(full["total"]["pnl"] + 101.25)
+    assert without["equity"] == pytest.approx(full["equity"] + 101.25)

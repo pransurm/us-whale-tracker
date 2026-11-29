@@ -254,7 +254,7 @@ const state = {
   weather: { signals: [], record: {}, ensemble_signals: [], ensemble_record: {} },
   strategies: { record: [], signals: [], backtests: [], timing_wallets: [] },
   paper: { bankroll: 10000, equity: 10000, cash: 10000, total: {}, families: [], strategies: [], curve: [], open_positions: [], recent_closed: [] },
-  feedFilter: 'All', arbFilter: 'All', whaleFilter: 'All', kalshiFilter: 'All',
+  feedFilter: 'All', paperFilter: 'All', arbFilter: 'All', whaleFilter: 'All', kalshiFilter: 'All',
   timer: null
 };
 
@@ -532,7 +532,8 @@ function strategyBacktests() {
 }
 
 function renderPaper() {
-  const p = state.paper, t = p.total || {};
+  const noBtc = state.paperFilter === 'Without BTC 5m' && state.paper.views && state.paper.views.without_btc5m;
+  const p = noBtc ? state.paper.views.without_btc5m : state.paper, t = p.total || {};
   const head = [H('Strategy'), H('Signals', 1), H('Open', 1), H('Closed', 1), H('W-L', 1), H('Win rate', 1), H('Break-even', 1), H('P&amp;L', 1), H('ROI', 1), H('Max drawdown', 1)];
   const resTone = x => x === 'WIN' ? 'go' : x === 'LOSS' ? 'stop' : x === 'VOID' || x === 'NO_FILL' ? 'warn' : 'info';
   const posRow = q => `<tr><td class="quiet">${esc(q.strategy)}</td><td class="wrap-text">${esc(q.market)}</td><td class="strong">${esc(q.pick)}</td><td class="num">${Number(q.entry).toFixed(3)}</td><td>${when(q.opened_ts)}</td><td>${mark(q.result, resTone(q.result))}</td><td class="num">${q.pnl == null ? '' : signed(q.pnl)}</td></tr>`;
@@ -540,6 +541,7 @@ function renderPaper() {
   document.getElementById('paper').innerHTML =
     block('Paper account',
       `Every strategy signal (sports sharps, both weather models, resolution sniper, insider timing, BTC 5m) is a $100 paper bet at the price you could have taken, settled after fees. Signals priced above 0.97 or below 0.03 count as no fill. Starting bankroll ${usd(p.bankroll)}; equity ${usd(p.equity, 2)}, cash ${usd(p.cash, 2)}, ${t.open || 0} open. A strategy has an edge only if its win rate stays above break-even over many closed bets.`,
+      chips('paperFilter', ['All', 'Without BTC 5m'], 'renderPaper') +
       equityCurve(p.curve || [], p.bankroll) +
       table(head, [...strategyRows(p.families || [], true), ...strategyRows(p.strategies || [], false)],
         'No paper positions yet. They appear as signals are recorded.')) +
