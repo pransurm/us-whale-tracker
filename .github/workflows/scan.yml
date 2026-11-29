@@ -32,10 +32,15 @@ concurrency:
 
 permissions:
   contents: read
+  pages: write
+  id-token: write
 
 jobs:
   scan:
     runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
     timeout-minutes: 10
 
     steps:
@@ -139,3 +144,20 @@ jobs:
           path: data/tracker.db
           retention-days: 3
           if-no-files-found: ignore
+
+      # Public read-only dashboard snapshot at https://<owner>.github.io/<repo>/
+      - name: Export dashboard snapshot
+        if: always()
+        run: whale export-site --out site
+
+      - name: Upload Pages artifact
+        if: always()
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+      - name: Deploy dashboard to GitHub Pages
+        if: always()
+        id: deployment
+        uses: actions/deploy-pages@v4
+        continue-on-error: true

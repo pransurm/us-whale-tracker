@@ -1027,6 +1027,17 @@ def backtest_btc5m_cmd(
     store_backtest_run(db, "btc5m", res["params"], res["all"])
 
 
+@app.command(name="export-site")
+def export_site_cmd(out: Path = typer.Option(Path("site"), "--out", help="Output folder for the static site.")) -> None:
+    """Write the dashboard as static HTML + JSON (for GitHub Pages). The snapshot is public once published."""
+    from whale_tracker.site_export import export_site
+
+    db = _get_db()
+    db.init_schema()
+    sizes = export_site(db, out)
+    console.print(f"[green]Exported[/green] {len(sizes)} files to {out} ({sum(sizes.values()) / 1024:.0f} KB)")
+
+
 @app.command()
 def strategies() -> None:
     """Settle and show the sniper, insider-timing and BTC 5m forward records plus latest backtests."""
