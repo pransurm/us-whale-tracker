@@ -216,3 +216,36 @@ def test_export_site_writes_static_snapshot(tmp_path) -> None:
         assert isinstance(json.loads((tmp_path / "site" / "api" / f"{name}.json").read_text()), dict)
     assert set(json.loads((tmp_path / "site" / "api" / "overview.json").read_text())) >= {"stocks", "pm_arbs"}
     assert "index.html" in sizes
+
+
+def test_export_site_encrypts_with_passcode(tmp_path) -> None:
+    import base64
+    import json
+
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+    from whale_tracker.site_export import derive_key, export_site
+
+    db = Database(tmp_path / "lock.db")
+    db.init_schema()
+    export_site(db, tmp_path / "site", code="test-code")
+    box = json.loads((tmp_path / "site" / "api" / "paper.json").read_text())
+    assert box["enc"] == "v1" and "total" not in box
+    key = derive_key("test-code", base64.b64decode(box["salt"]))
+    plain = AESGCM(key).decrypt(base64.b64decode(box["iv"]), base64.b64decode(box["ct"]), None)
+    assert "total" in json.loads(plain)
+    html = (tmp_path / "site" / "index.html").read_text()
+    assert "lockedFetch('.' + u + '.json')" in html and 'id="lock"' in html
+    assert "test-code" not in html
+
+
+def test_export_site_cli_refuses_without_code(tmp_path, monkeypatch) -> None:
+    from typer.testing import CliRunner
+
+    from whale_tracker import cli
+    from whale_tracker.config import settings
+
+    monkeypatch.setattr(settings, "db_path", tmp_path / "c.db")
+    monkeypatch.delenv("DASHBOARD_CODE", raising=False)
+    res = CliRunner().invoke(cli.app, ["export-site", "--out", str(tmp_path / "s"), "--require-code"])
+    assert res.exit_code == 1 and not (tmp_path / "s").exists()

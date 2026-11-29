@@ -1028,14 +1028,31 @@ def backtest_btc5m_cmd(
 
 
 @app.command(name="export-site")
-def export_site_cmd(out: Path = typer.Option(Path("site"), "--out", help="Output folder for the static site.")) -> None:
-    """Write the dashboard as static HTML + JSON (for GitHub Pages). The snapshot is public once published."""
+def export_site_cmd(
+    out: Path = typer.Option(Path("site"), "--out", help="Output folder for the static site."),
+    require_code: bool = typer.Option(
+        False, "--require-code", help="Fail unless DASHBOARD_CODE is set, so an unencrypted snapshot is never built."
+    ),
+) -> None:
+    """Write the dashboard as static HTML + JSON (for GitHub Pages).
+
+    If the DASHBOARD_CODE environment variable is set, the data is encrypted with it and the page asks
+    for it. Without it, the snapshot is readable by anyone once published."""
+    import os
+
     from whale_tracker.site_export import export_site
 
+    code = os.environ.get("DASHBOARD_CODE") or None
+    if require_code and not code:
+        console.print("[red]DASHBOARD_CODE is not set; refusing to build an unencrypted snapshot.[/red]")
+        raise typer.Exit(1)
     db = _get_db()
     db.init_schema()
-    sizes = export_site(db, out)
-    console.print(f"[green]Exported[/green] {len(sizes)} files to {out} ({sum(sizes.values()) / 1024:.0f} KB)")
+    sizes = export_site(db, out, code=code)
+    console.print(
+        f"[green]Exported[/green] {len(sizes)} files to {out} ({sum(sizes.values()) / 1024:.0f} KB), "
+        f"{'encrypted with DASHBOARD_CODE' if code else 'NOT encrypted'}"
+    )
 
 
 @app.command()
