@@ -3,6 +3,7 @@ from fastapi.responses import HTMLResponse
 
 from whale_tracker.collectors.sharp_record import sharp_track_record
 from whale_tracker.collectors.sharp_wallets import compute_sharp_consensus
+from whale_tracker.collectors.weather import weather_track_record
 from whale_tracker.config import settings
 from whale_tracker.dashboard_ui import DASHBOARD_HTML
 from whale_tracker.db import Database
@@ -165,6 +166,20 @@ def get_sports() -> dict:
         "reversion_runs": reversion_runs,
         "grades": grades,
     }
+
+
+@app.get("/api/weather")
+def get_weather() -> dict:
+    """Daily-temperature edges (forecast vs ask) and their forward track record."""
+    db.init_schema()
+    with db.connect() as conn:
+        signals = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT * FROM weather_signals ORDER BY first_seen_ts DESC, net_edge DESC LIMIT 60"
+            ).fetchall()
+        ]
+    return {"signals": signals, "record": weather_track_record(db)}
 
 
 @app.get("/", response_class=HTMLResponse)

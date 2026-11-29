@@ -73,6 +73,7 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           PMDATA_API_KEY: ${{ secrets.PMDATA_API_KEY }}
+          WEATHER_ALERTS: ${{ vars.WEATHER_ALERTS || 'false' }}
         run: |
           MODE="${{ inputs.mode || 'auto' }}"
           DRY_FLAG=""

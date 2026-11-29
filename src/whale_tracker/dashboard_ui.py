@@ -223,6 +223,7 @@ DASHBOARD_HTML = r"""<!doctype html>
     <button class="key" role="tab" data-tab="whales" aria-selected="false" onclick="showTab('whales')">Polymarket Whales <span class="n" id="cnt-whales">0</span></button>
     <button class="key" role="tab" data-tab="kalshi" aria-selected="false" onclick="showTab('kalshi')">Kalshi Whales <span class="n" id="cnt-kalshi">0</span></button>
     <button class="key" role="tab" data-tab="cross" aria-selected="false" onclick="showTab('cross')">Poly x Kalshi Arb <span class="n" id="cnt-cross">0</span></button>
+    <button class="key" role="tab" data-tab="weather" aria-selected="false" onclick="showTab('weather')">Weather Edge <span class="n" id="cnt-weather">0</span></button>
     <span class="group">Sports</span>
     <button class="key" role="tab" data-tab="sharps" aria-selected="false" onclick="showTab('sharps')">Sports Sharps <span class="n" id="cnt-sharps">0</span></button>
     <button class="key" role="tab" data-tab="sports" aria-selected="false" onclick="showTab('sports')">Sports Backtest <span class="n" id="cnt-sports">0</span></button>
@@ -236,6 +237,7 @@ DASHBOARD_HTML = r"""<!doctype html>
     <div id="whales" class="panel" role="tabpanel"></div>
     <div id="kalshi" class="panel" role="tabpanel"></div>
     <div id="cross" class="panel" role="tabpanel"></div>
+    <div id="weather" class="panel" role="tabpanel"></div>
     <div id="sharps" class="panel" role="tabpanel"></div>
     <div id="sports" class="panel" role="tabpanel"></div>
   </main>
@@ -247,6 +249,7 @@ const state = {
   overview: { stocks: [], pm_arbs: [], pm_whales: [], kalshi_whales: [], cross_arbs: [], cross_candidates: [] },
   feeds: { insiders: [], congress: [], rvol: [], uoa: [], alerts: [], sports_backtests: [], counts: {} },
   sports: { consensus: [], record: [], signals: [], sharp_fills: [], reversion_runs: [], grades: {} },
+  weather: { signals: [], record: {} },
   feedFilter: 'All', arbFilter: 'All', whaleFilter: 'All', kalshiFilter: 'All',
   timer: null
 };
@@ -357,7 +360,8 @@ function renderSoundings() {
   set('cnt-whales', o.pm_whales.length);
   set('cnt-kalshi', o.kalshi_whales.length);
   set('cnt-cross', o.cross_arbs.length + o.cross_candidates.length);
-  set('cnt-sharps', (s.consensus || []).length + (s.sharp_fills || []).length);
+  set('cnt-weather', (state.weather.signals || []).filter(w => w.result === 'PENDING').length);
+  set('cnt-sharps',(s.consensus || []).length + (s.sharp_fills || []).length);
   set('cnt-sports', (f.sports_backtests || []).length + (s.reversion_runs || []).length);
 }
 
@@ -488,6 +492,26 @@ function renderCross() {
       'No candidates yet. Run <code>whale scan --cross-only --discover-pairs --dry-run</code>.'));
 }
 
+function renderWeather() {
+  const w = state.weather, r = w.record || {};
+  const settled = (r.wins || 0) + (r.losses || 0);
+  const verdict = !settled ? 'Nothing has settled yet, so there is no evidence either way.'
+    : r.brier_model < r.brier_market ? `So far the forecast is better calibrated than the market (Brier ${r.brier_model} vs ${r.brier_market}).`
+    : `So far the market is better calibrated than the forecast (Brier ${r.brier_market} vs ${r.brier_model}).`;
+  const resTone = x => x === 'WIN' ? 'go' : x === 'LOSS' ? 'stop' : 'info';
+  document.getElementById('weather').innerHTML =
+    block('Daily temperature edges',
+      'ECMWF, GFS and ICON forecasts at each market’s settlement station, turned into a probability per bucket and compared with the real ask after the 1% weather fee. Adapted from an open-source bot that lost money live, so read the track record before trusting a signal.',
+      table([H('City'), H('Date'), H('Metric'), H('Bucket'), H('Buy'), H('Ask', 1), H('Model yes', 1), H('Forecast', 1), H('Edge', 1), H('Depth', 1), H('Station'), H('Result'), H('P&amp;L per $100', 1)],
+        (w.signals || []).filter(matchRow).map(s => `<tr class="${s.result === 'PENDING' && s.last_edge >= 0.10 ? 'hot' : ''}"><td class="strong">${esc(s.city)}</td><td class="nowrap">${esc(s.target_date)}</td><td class="quiet">${esc(s.metric)}</td><td class="nowrap">${esc(s.bucket)}</td><td class="strong">${esc(s.side)}</td><td class="num">${Number(s.entry_ask).toFixed(3)}</td><td class="num">${pct(s.model_prob_yes * 100, 1)}</td><td class="num nowrap">${Number(s.model_mu).toFixed(1)} &plusmn; ${Number(s.model_sigma).toFixed(1)}&deg;${esc(s.unit)}</td><td class="num">${signed(s.last_edge * 100, 1, '')}c</td><td class="num">${usd(s.depth_usd)}</td><td class="quiet">${esc(s.station)}</td><td>${mark(s.result, resTone(s.result))}</td><td class="num">${s.pnl_per_100 == null ? '' : signed(s.pnl_per_100)}</td></tr>`),
+        'No temperature edges yet. Run <code>whale scan --weather-only --dry-run</code>.')) +
+    block('Track record',
+      `$100 taker buy at the ask when first seen, after the weather fee. Brier score measures probability accuracy; lower is better. ${verdict}`,
+      table([H('Signals', 1), H('Open', 1), H('W-L', 1), H('Hit rate', 1), H('Avg entry', 1), H('ROI', 1), H('P&amp;L', 1), H('Brier, model', 1), H('Brier, market', 1)],
+        r.signals ? [`<tr><td class="num">${r.signals}</td><td class="num">${r.pending}</td><td class="num">${r.wins}-${r.losses}</td><td class="num">${settled ? pct(r.hit_rate, 1) : ''}</td><td class="num">${settled ? Number(r.avg_entry).toFixed(3) : ''}</td><td class="num">${settled ? signed(r.roi_pct, 1, '') + '%' : ''}</td><td class="num">${signed(r.pnl_usd)}</td><td class="num">${r.brier_model ?? ''}</td><td class="num">${r.brier_market ?? ''}</td></tr>`] : [],
+        'No weather signals tracked yet.'));
+}
+
 function renderSharps() {
   const s = state.sports, g = s.grades || {};
   const rec = s.record || [];
@@ -532,17 +556,18 @@ function renderSports() {
 
 function renderAll() {
   renderSoundings(); renderOverview(); renderStocks(); renderFeeds(); renderArbs();
-  renderWhales(); renderKalshi(); renderCross(); renderSharps(); renderSports();
+  renderWhales(); renderKalshi(); renderCross(); renderWeather(); renderSharps(); renderSports();
 }
 
 async function loadData() {
   const status = document.getElementById('lastUpdated');
   try {
-    const [ov, fd, sp] = await Promise.all(['/api/overview', '/api/feeds', '/api/sports'].map(u => fetch(u)));
+    const [ov, fd, sp, wx] = await Promise.all(['/api/overview', '/api/feeds', '/api/sports', '/api/weather'].map(u => fetch(u)));
     if (!ov.ok || !fd.ok) throw new Error('API returned ' + (ov.ok ? fd.status : ov.status));
     state.overview = await ov.json();
     state.feeds = await fd.json();
     if (sp.ok) state.sports = await sp.json();
+    if (wx.ok) state.weather = await wx.json();
     status.textContent = 'Updated ' + new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
     renderAll();
   } catch (err) {

@@ -183,7 +183,7 @@ def test_dashboard_tabs_and_sports_api(tmp_path: Path, monkeypatch) -> None:
     html = client.get("/").text
     for tab in (
         "Radar Overview", "US Stock Whales", "US Equity Feeds", "Polymarket Arbs", "Polymarket Whales",
-        "Kalshi Whales", "Poly x Kalshi Arb", "Sports Backtest", "Sports Sharps",
+        "Kalshi Whales", "Poly x Kalshi Arb", "Sports Backtest", "Sports Sharps", "Weather Edge",
     ):
         assert tab in html
 
@@ -195,3 +195,8 @@ def test_dashboard_tabs_and_sports_api(tmp_path: Path, monkeypatch) -> None:
     assert len(sports["sharp_fills"]) == 3
     assert sports["signals"][0]["result"] == "PENDING"
     assert sports["record"][0]["group"] == "ALL"
+
+    wx = client.get("/api/weather")
+    assert wx.status_code == 200
+    assert set(wx.json()) == {"signals", "record"}
+    assert wx.json()["record"]["signals"] == 0

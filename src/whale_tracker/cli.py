@@ -17,6 +17,7 @@ from whale_tracker.alerts.telegram import (
     format_pm_arb_html,
     format_pm_whale_html,
     format_sharp_consensus_html,
+    format_weather_edge_html,
     send_telegram_message,
 )
 from whale_tracker.collectors.congress import BARGO_BASE_URL, fetch_congress_purchases
@@ -36,6 +37,12 @@ from whale_tracker.collectors.sharp_record import (
     update_signal_outcomes,
 )
 from whale_tracker.collectors.sharp_wallets import compute_sharp_consensus, scan_sports_sharps
+from whale_tracker.collectors.weather import (
+    record_weather_signals,
+    scan_weather_edges,
+    settle_weather_signals,
+    weather_track_record,
+)
 from whale_tracker.config import settings
 from whale_tracker.db import Database
 from whale_tracker.scoring import (
@@ -258,6 +265,7 @@ def _render_sports_extension_tables(db: Database, days: int = 7) -> None:
         )
     console.print(t_sc)
     _render_sharp_record_table(db)
+    _render_weather_tables(db)
 
     since_ts = int((datetime.now(timezone.utc) - timedelta(days=days)).timestamp())
     with db.connect() as conn:
@@ -489,6 +497,53 @@ def _render_sharp_record_table(db: Database) -> None:
     console.print(t)
 
 
+def _run_weather_scan(db: Database) -> list[dict[str, Any]]:
+    """Price daily-temperature buckets from forecasts, record edges, and settle closed ones."""
+    signals: list[dict[str, Any]] = []
+    try:
+        signals, priced = scan_weather_edges()
+        new = record_weather_signals(db, signals)
+        console.print(f"[cyan]Weather Edges:[/cyan] priced {priced} temperature markets, {len(signals)} edges, {new} newly tracked")
+    except Exception as exc:
+        console.print(f"[red]Weather scan failed:[/red] {exc}")
+    try:
+        settled = settle_weather_signals(db)
+        console.print(f"[cyan]Weather Track Record:[/cyan] {settled} settled this run")
+    except Exception as exc:
+        console.print(f"[red]Weather settlement failed:[/red] {exc}")
+    return signals
+
+
+def _render_weather_tables(db: Database) -> None:
+    with db.connect() as conn:
+        rows = conn.execute(
+            """
+            SELECT city, target_date, metric, bucket, side, entry_ask, model_prob_yes, model_mu, model_sigma, unit,
+                   last_edge, depth_usd, result, pnl_per_100
+            FROM weather_signals ORDER BY first_seen_ts DESC, net_edge DESC LIMIT 15
+            """
+        ).fetchall()
+    t = Table(title="Weather Edges (forecast vs ask, latest 15; unproven model)")
+    for col in ("City", "Date", "Metric", "Bucket", "Buy", "Ask", "Model YES", "Forecast", "Edge", "Depth $", "Result", "PnL/$100"):
+        t.add_column(col, justify="left" if col in ("City", "Date", "Metric", "Bucket", "Buy", "Result") else "right")
+    for r in rows:
+        t.add_row(
+            r["city"], r["target_date"], r["metric"], r["bucket"], r["side"], f"{r['entry_ask']:.3f}",
+            f"{r['model_prob_yes'] * 100:.1f}%", f"{r['model_mu']:.1f}±{r['model_sigma']:.1f}°{r['unit']}",
+            f"{r['last_edge'] * 100:+.1f}c", f"${r['depth_usd']:,.0f}", r["result"],
+            f"${r['pnl_per_100']:+,.2f}" if r["pnl_per_100"] is not None else "-",
+        )
+    console.print(t)
+    rec = weather_track_record(db)
+    if rec["wins"] + rec["losses"]:
+        console.print(
+            f"[bold]Weather record:[/bold] {rec['wins']}-{rec['losses']} ({rec['hit_rate']}%), ROI {rec['roi_pct']:+.1f}%, "
+            f"Brier model {rec['brier_model']} vs market {rec['brier_market']} (lower is better), {rec['pending']} pending"
+        )
+    else:
+        console.print(f"[bold]Weather record:[/bold] nothing settled yet, {rec['pending']} pending")
+
+
 def _run_kalshi_scan(db: Database) -> list[dict[str, Any]]:
     try:
         k_whales = scan_kalshi_whales(min_notional_usd=settings.kalshi_min_whale_usd)
@@ -540,8 +595,22 @@ def _dispatch_all_alerts(
     cross_arbs: list[dict[str, Any]],
     dry_run: bool,
     sharp_signals: list[dict[str, Any]] | None = None,
+    weather_signals: list[dict[str, Any]] | None = None,
 ) -> None:
     today_iso = date.today().isoformat()
+    if settings.weather_alerts:
+        for ws in weather_signals or []:
+            if ws["net_edge"] < settings.weather_alert_min_edge:
+                continue
+            _dispatch_alert(
+                db,
+                alert_key=f"WEATHER:{ws['condition_id']}:{ws['side']}",
+                ticker=f"{ws['city']} {ws['target_date']}"[:40],
+                score=int(round(ws["net_edge"] * 100)),
+                summary=f"Buy {ws['side']} {ws['bucket']} {ws['city']} {ws['target_date']} @ {ws['entry_ask']:.3f}, edge {ws['net_edge'] * 100:.1f}c",
+                html_text=format_weather_edge_html(ws),
+                dry_run=dry_run,
+            )
     for sc in sharp_signals or []:
         _dispatch_alert(
             db,
@@ -623,6 +692,7 @@ def scan(
     kalshi_only: bool = typer.Option(False, "--kalshi-only", help="Run only Kalshi collectors."),
     cross_only: bool = typer.Option(False, "--cross-only", help="Run only Cross-Venue arb collectors."),
     sharps_only: bool = typer.Option(False, "--sharps-only", help="Run only the sports sharp-wallet scan."),
+    weather_only: bool = typer.Option(False, "--weather-only", help="Run only the daily-temperature edge scan."),
     discover_pairs: bool = typer.Option(False, "--discover-pairs", help="Fuzzy-discover candidate Poly x Kalshi pairs."),
     skip_edgar: bool = typer.Option(False, "--skip-edgar", help="Skip SEC EDGAR Form 4 scan."),
     skip_congress: bool = typer.Option(False, "--skip-congress", help="Skip Bargo Congress scan."),
@@ -633,10 +703,11 @@ def scan(
     db = _get_db()
     db.init_schema()
 
-    any_only = stocks_only or polymarket_only or kalshi_only or cross_only or sharps_only
+    any_only = stocks_only or polymarket_only or kalshi_only or cross_only or sharps_only or weather_only
     run_stocks = stocks_only or not any_only
     run_poly = polymarket_only or not any_only
     run_sharps = sharps_only or polymarket_only or not any_only
+    run_weather = weather_only or polymarket_only or not any_only
     run_kalshi = kalshi_only or not any_only
     run_cross = cross_only or not any_only
 
@@ -645,12 +716,14 @@ def scan(
 
     pm_arbs, pm_whales = _run_polymarket_scan(db) if run_poly else ([], [])
     sharp_signals = _run_sharps_scan(db) if run_sharps else []
+    weather_signals = _run_weather_scan(db) if run_weather else []
     k_whales = _run_kalshi_scan(db) if run_kalshi else []
     cross_arbs = _run_cross_scan(db, discover_pairs=discover_pairs) if run_cross else []
 
     _render_report_tables(db, days=7)
     _dispatch_all_alerts(
-        db, run_stocks, pm_arbs, pm_whales, k_whales, cross_arbs, dry_run=dry_run, sharp_signals=sharp_signals
+        db, run_stocks, pm_arbs, pm_whales, k_whales, cross_arbs, dry_run=dry_run,
+        sharp_signals=sharp_signals, weather_signals=weather_signals,
     )
 
 

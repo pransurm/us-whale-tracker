@@ -385,6 +385,7 @@ def test_cli_init_scan_resilience_and_report(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(cli, "scan_polymarket_arbitrage", lambda **kw: [])
     monkeypatch.setattr(cli, "scan_polymarket_whales", lambda **kw: [])
     monkeypatch.setattr(cli, "scan_sports_sharps", lambda db: (_ for _ in ()).throw(httpx.ReadTimeout("timeout")))
+    monkeypatch.setattr(cli, "scan_weather_edges", lambda: ([], 0))
     monkeypatch.setattr(cli, "scan_kalshi_whales", lambda **kw: (_ for _ in ()).throw(httpx.ConnectTimeout("timeout")))
     monkeypatch.setattr(cli, "evaluate_verified_cross_pairs", lambda *a, **kw: [])
 

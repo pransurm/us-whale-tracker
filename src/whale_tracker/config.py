@@ -41,5 +41,12 @@ class Settings(BaseSettings):
     sharp_consensus_min_wallets: int = 3
     sharp_consensus_min_usd: float = 2_000.0
 
+    # Polymarket daily-temperature edge (Open-Meteo forecast vs CLOB ask). Alerts are opt-in:
+    # the bot this model is adapted from lost money live, so verify the track record first.
+    weather_min_edge: float = 0.05
+    weather_min_depth_usd: float = 25.0
+    weather_alerts: bool = False
+    weather_alert_min_edge: float = 0.10
+
 
 settings = Settings()

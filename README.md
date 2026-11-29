@@ -48,6 +48,10 @@ whale scan --sharps-only --dry-run
 whale backtest-reversion --sport nba --max-markets 40 --z 3 --window 10 --hold 15
 whale backtest-reversion --sport nba --max-markets 60 --grid-search
 
+# Price Polymarket daily-temperature buckets from ECMWF/GFS/ICON forecasts and track the edges
+# (also runs inside --polymarket-only and the full scan)
+whale scan --weather-only --dry-run
+
 # Launch local FastAPI dashboard (http://127.0.0.1:8000)
 whale serve --host 127.0.0.1 --port 8000
 ```
@@ -68,6 +72,15 @@ whale serve --host 127.0.0.1 --port 8000
 - **Kalshi Whale**: Institutional `is_block_trade=1` or single print >= `$15,000`
 - **Cross-Venue**: `TAKER_ARB` >= 0.5% net edge, or `LEAD_LAG_SIGNAL` >= 4c YES-ask divergence
 - **Sports Sharp Consensus**: >= 3 `SHARP` wallets net long the same outcome within 24h, >= `$2,000` combined, opposing sharp money <= 25%. Re-alerts only when another sharp joins.
+
+### Weather Edge (daily temperature markets)
+Adapted from [windgeek/polymarket-weather](https://github.com/windgeek/polymarket-weather) (MIT). That bot traded live and was shut down after losing money (111 trades, 51.4% wins, -$62.51), so this port only **scans and tracks**: it never holds keys or places orders.
+- Settlement station comes from each market's resolution URL (aviationweather.gov METAR `ids=`); coordinates from aviationweather.gov station info
+- Forecast `mu` is the mean of ECMWF, GFS and ICON daily high/low from Open-Meteo (free, keyless) in the station's local day; `sigma` is the larger of a lead-time RMSE table (1.0-5.5°F) and the spread between models
+- Buckets use whole-degree rounding (`80-81°F` resolves YES on [79.5, 81.5)); markets under 2h or over 96h from the expected extreme are skipped
+- A signal is the better of YES/NO when model probability minus ask minus the 1% weather fee is >= 5c with >= `$25` at the ask
+- Each signal is settled from Gamma and scored for P&L and Brier score against the market's own price, so you can see whether the forecast beats the crowd
+- Telegram alerts are **off** by default; set `WEATHER_ALERTS=true` (and optionally `WEATHER_ALERT_MIN_EDGE`) once the record justifies it
 
 ### Sports Sharp Grading
 A wallet is graded **per sport** on its resolved Data API v2 positions (`CLOSED` + `REDEEMABLE`, so unredeemed losers count; positions under `$20` cost are ignored). League comes from the event-slug prefix matched against Gamma `/sports`.

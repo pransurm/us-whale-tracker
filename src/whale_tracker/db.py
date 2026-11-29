@@ -218,6 +218,35 @@ CREATE TABLE IF NOT EXISTS sharp_signal_outcomes (
     PRIMARY KEY (condition_id, outcome)
 );
 
+CREATE TABLE IF NOT EXISTS weather_signals (
+    condition_id TEXT NOT NULL,
+    side TEXT NOT NULL,
+    question TEXT NOT NULL,
+    event_slug TEXT NOT NULL,
+    city TEXT NOT NULL,
+    station TEXT NOT NULL,
+    target_date TEXT NOT NULL,
+    metric TEXT NOT NULL,
+    bucket TEXT NOT NULL,
+    unit TEXT NOT NULL,
+    lead_hours REAL NOT NULL,
+    model_mu REAL NOT NULL,
+    model_sigma REAL NOT NULL,
+    model_prob_yes REAL NOT NULL,
+    market_yes_ask REAL,
+    entry_ask REAL NOT NULL,
+    net_edge REAL NOT NULL,
+    last_edge REAL NOT NULL,
+    depth_usd REAL NOT NULL,
+    first_seen_ts INTEGER NOT NULL,
+    result TEXT NOT NULL DEFAULT 'PENDING',
+    pnl_per_100 REAL,
+    brier_model REAL,
+    brier_market REAL,
+    resolved_at TEXT,
+    PRIMARY KEY (condition_id, side)
+);
+
 CREATE TABLE IF NOT EXISTS reversion_backtest_runs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     sport TEXT NOT NULL,

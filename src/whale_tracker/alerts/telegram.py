@@ -47,6 +47,18 @@ def format_sharp_consensus_html(row: dict[str, Any]) -> str:
     )
 
 
+def format_weather_edge_html(row: dict[str, Any]) -> str:
+    return (
+        f"<b>WEATHER EDGE: {html.escape(str(row.get('city') or ''))} {html.escape(str(row.get('metric') or ''))} "
+        f"{html.escape(str(row.get('target_date') or ''))}</b>\n"
+        f"{html.escape(str(row.get('question') or ''))}\n"
+        f"Buy <b>{html.escape(str(row['side']))}</b> @ ${row['entry_ask']:.3f} | model YES {row['model_prob_yes'] * 100:.1f}% "
+        f"(forecast {row['model_mu']:.1f}±{row['model_sigma']:.1f}°{html.escape(str(row.get('unit') or ''))}, "
+        f"station {html.escape(str(row.get('station') or ''))})\n"
+        f"Net edge: <b>{row['net_edge'] * 100:.1f}c</b> per share | depth ${row['depth_usd']:,.0f} | unproven model"
+    )
+
+
 def format_kalshi_whale_html(row: dict[str, Any]) -> str:
     kind = "INSTITUTIONAL BLOCK" if row.get("is_block_trade") else "WHALE PRINT"
     return (
