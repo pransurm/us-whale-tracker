@@ -78,8 +78,18 @@ def send_telegram_message(html_text: str) -> bool:
     }
     with httpx.Client(timeout=15.0) as client:
         resp = client.post(url, json=payload)
-        resp.raise_for_status()
-    return True
+    if resp.is_success:
+        return True
+    # Report Telegram's own reason, never the request URL: it contains the bot token
+    try:
+        reason = resp.json().get("description") or resp.reason_phrase
+    except ValueError:
+        reason = resp.reason_phrase
+    raise TelegramSendError(f"Telegram HTTP {resp.status_code}: {reason}")
+
+
+class TelegramSendError(RuntimeError):
+    """Telegram rejected a message. The text carries Telegram's reason and never the bot token."""
 
 
 def send_telegram_alert(ts: TickerScore) -> bool:
