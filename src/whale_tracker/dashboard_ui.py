@@ -251,7 +251,8 @@ const state = {
   overview: { stocks: [], pm_arbs: [], pm_whales: [], kalshi_whales: [], cross_arbs: [], cross_candidates: [] },
   feeds: { insiders: [], congress: [], rvol: [], uoa: [], alerts: [], sports_backtests: [], counts: {} },
   sports: { consensus: [], record: [], signals: [], sharp_fills: [], reversion_runs: [], grades: {} },
-  weather: { signals: [], record: {} },
+  weather: { signals: [], record: {}, ensemble_signals: [], ensemble_record: {} },
+  strategies: { record: [], signals: [], backtests: [], timing_wallets: [] },
   paper: { bankroll: 10000, equity: 10000, cash: 10000, total: {}, families: [], strategies: [], curve: [], open_positions: [], recent_closed: [] },
   feedFilter: 'All', arbFilter: 'All', whaleFilter: 'All', kalshiFilter: 'All',
   timer: null
@@ -517,6 +518,19 @@ function strategyRows(list, top) {
   return list.map(r => `<tr class="${top ? 'hot' : ''}"><td class="${top ? 'strong' : ''}">${esc(top ? r.strategy.charAt(0).toUpperCase() + r.strategy.slice(1) : r.strategy)}</td><td class="num">${r.positions}</td><td class="num">${r.open}</td><td class="num">${r.closed}</td><td class="num">${r.wins}-${r.losses}</td><td class="num">${r.win_rate == null ? '' : pct(r.win_rate, 1)}</td><td class="num quiet">${r.breakeven_rate == null ? '' : pct(r.breakeven_rate, 1)}</td><td class="num">${signed(r.pnl)}</td><td class="num">${r.roi_pct == null ? '' : signed(r.roi_pct, 1, '') + '%'}</td><td class="num">${usd(r.max_drawdown, 2)}</td></tr>`);
 }
 
+function strategyBacktests() {
+  const st = state.strategies || {};
+  const bt = (st.backtests || []).map(r => {
+    const s = r.summary || {};
+    const edge = r.trades >= 30 && r.roi_pct > 0 && (r.t_stat || 0) >= 2;
+    return `<tr><td class="strong">${esc(r.strategy)}</td><td class="num">${r.trades}</td><td class="num">${r.win_rate == null ? '' : pct(r.win_rate, 1)}</td><td class="num quiet">${r.breakeven_rate == null ? '' : pct(r.breakeven_rate, 1)}</td><td class="num">${r.roi_pct == null ? '' : signed(r.roi_pct, 2, '') + '%'}</td><td class="num">${r.t_stat == null ? '' : signed(r.t_stat, 2, '')}</td><td class="num">${s.worst_loss == null ? '' : signed(s.worst_loss)}</td><td class="num">${s.wins_to_cover_loss == null ? '' : Number(s.wins_to_cover_loss).toFixed(1)}</td><td>${mark(r.trades < 30 ? 'TOO FEW' : edge ? 'EDGE?' : 'NO EDGE', r.trades < 30 ? 'warn' : edge ? 'go' : 'stop')}</td><td class="quiet nowrap">${esc(r.created_at)}</td></tr>`;
+  });
+  return block('Strategy backtests',
+    'Latest run of <code>whale backtest-sniper</code> and <code>whale backtest-btc5m</code>, after taker fees and slippage. Win rate must beat break-even with a t-stat of 2 or more over 30+ trades before a strategy is worth paper-following. For the sniper, one loss erases the number of wins shown.',
+    table([H('Strategy'), H('Trades', 1), H('Win rate', 1), H('Break-even', 1), H('ROI per trade', 1), H('t', 1), H('Worst loss', 1), H('Wins to cover it', 1), H('Verdict'), H('Run')], bt,
+      'No backtests yet. Run <code>whale backtest-sniper</code> or <code>whale backtest-btc5m</code>.'));
+}
+
 function renderPaper() {
   const p = state.paper, t = p.total || {};
   const head = [H('Strategy'), H('Signals', 1), H('Open', 1), H('Closed', 1), H('W-L', 1), H('Win rate', 1), H('Break-even', 1), H('P&amp;L', 1), H('ROI', 1), H('Max drawdown', 1)];
@@ -525,12 +539,18 @@ function renderPaper() {
   const posHead = [H('Strategy'), H('Market'), H('Pick'), H('Entry', 1), H('Opened'), H('Status'), H('P&amp;L', 1)];
   document.getElementById('paper').innerHTML =
     block('Paper account',
-      `Every sharp and weather signal is a $100 paper bet at the price you could have taken, settled after fees. Signals priced above 0.97 or below 0.03 count as no fill. Starting bankroll ${usd(p.bankroll)}; equity ${usd(p.equity, 2)}, cash ${usd(p.cash, 2)}, ${t.open || 0} open. A strategy has an edge only if its win rate stays above break-even over many closed bets.`,
+      `Every strategy signal (sports sharps, both weather models, resolution sniper, insider timing, BTC 5m) is a $100 paper bet at the price you could have taken, settled after fees. Signals priced above 0.97 or below 0.03 count as no fill. Starting bankroll ${usd(p.bankroll)}; equity ${usd(p.equity, 2)}, cash ${usd(p.cash, 2)}, ${t.open || 0} open. A strategy has an edge only if its win rate stays above break-even over many closed bets.`,
       equityCurve(p.curve || [], p.bankroll) +
       table(head, [...strategyRows(p.families || [], true), ...strategyRows(p.strategies || [], false)],
-        'No paper positions yet. They appear as sharp and weather signals are recorded.')) +
+        'No paper positions yet. They appear as signals are recorded.')) +
+    strategyBacktests() +
     block('Open positions', '', table(posHead, (p.open_positions || []).filter(matchRow).map(posRow), 'No open positions.')) +
     block('Recently settled', '', table(posHead, (p.recent_closed || []).filter(matchRow).map(posRow), 'Nothing has settled yet.'));
+}
+
+function weatherRecordRow(label, r) {
+  const settled = (r.wins || 0) + (r.losses || 0);
+  return r.signals ? `<tr><td class="strong">${label}</td><td class="num">${r.signals}</td><td class="num">${r.pending}</td><td class="num">${r.wins}-${r.losses}</td><td class="num">${settled ? pct(r.hit_rate, 1) : ''}</td><td class="num">${settled ? Number(r.avg_entry).toFixed(3) : ''}</td><td class="num">${settled ? signed(r.roi_pct, 1, '') + '%' : ''}</td><td class="num">${signed(r.pnl_usd)}</td><td class="num">${r.brier_model ?? ''}</td><td class="num">${r.brier_market ?? ''}</td></tr>` : null;
 }
 
 function renderWeather() {
@@ -542,14 +562,14 @@ function renderWeather() {
   const resTone = x => x === 'WIN' ? 'go' : x === 'LOSS' ? 'stop' : 'info';
   document.getElementById('weather').innerHTML =
     block('Daily temperature edges',
-      'ECMWF, GFS and ICON forecasts at each market’s settlement station, turned into a probability per bucket and compared with the real ask after the 1% weather fee. Adapted from an open-source bot that lost money live, so read the track record before trusting a signal.',
-      table([H('City'), H('Date'), H('Metric'), H('Bucket'), H('Buy'), H('Ask', 1), H('Model yes', 1), H('Forecast', 1), H('Edge', 1), H('Depth', 1), H('Station'), H('Result'), H('P&amp;L per $100', 1)],
-        (w.signals || []).filter(matchRow).map(s => `<tr class="${s.result === 'PENDING' && s.last_edge >= 0.10 ? 'hot' : ''}"><td class="strong">${esc(s.city)}</td><td class="nowrap">${esc(s.target_date)}</td><td class="quiet">${esc(s.metric)}</td><td class="nowrap">${esc(s.bucket)}</td><td class="strong">${esc(s.side)}</td><td class="num">${Number(s.entry_ask).toFixed(3)}</td><td class="num">${pct(s.model_prob_yes * 100, 1)}</td><td class="num nowrap">${Number(s.model_mu).toFixed(1)} &plusmn; ${Number(s.model_sigma).toFixed(1)}&deg;${esc(s.unit)}</td><td class="num">${signed(s.last_edge * 100, 1, '')}c</td><td class="num">${usd(s.depth_usd)}</td><td class="quiet">${esc(s.station)}</td><td>${mark(s.result, resTone(s.result))}</td><td class="num">${s.pnl_per_100 == null ? '' : signed(s.pnl_per_100)}</td></tr>`),
+      'Two models price each bucket at the market’s settlement station: <strong>normal</strong> (ECMWF, GFS and ICON mean with a lead-time error band) and <strong>ensemble</strong> (the share of 82 GFS and ECMWF ensemble members that round into the bucket). Both are compared with the real ask after the 1% weather fee. Adapted from an open-source bot that lost money live, so read the track record before trusting a signal.',
+      table([H('Model'), H('City'), H('Date'), H('Metric'), H('Bucket'), H('Buy'), H('Ask', 1), H('Model yes', 1), H('Forecast', 1), H('Edge', 1), H('Depth', 1), H('Station'), H('Result'), H('P&amp;L per $100', 1)],
+        [...(w.signals || []), ...(w.ensemble_signals || [])].sort((a, b) => b.first_seen_ts - a.first_seen_ts).filter(matchRow).map(s => `<tr class="${s.result === 'PENDING' && s.last_edge >= 0.10 ? 'hot' : ''}"><td class="quiet">${esc(s.model || 'normal')}</td><td class="strong">${esc(s.city)}</td><td class="nowrap">${esc(s.target_date)}</td><td class="quiet">${esc(s.metric)}</td><td class="nowrap">${esc(s.bucket)}</td><td class="strong">${esc(s.side)}</td><td class="num">${Number(s.entry_ask).toFixed(3)}</td><td class="num">${pct(s.model_prob_yes * 100, 1)}</td><td class="num nowrap">${Number(s.model_mu).toFixed(1)} &plusmn; ${Number(s.model_sigma).toFixed(1)}&deg;${esc(s.unit)}</td><td class="num">${signed(s.last_edge * 100, 1, '')}c</td><td class="num">${usd(s.depth_usd)}</td><td class="quiet">${esc(s.station)}</td><td>${mark(s.result, resTone(s.result))}</td><td class="num">${s.pnl_per_100 == null ? '' : signed(s.pnl_per_100)}</td></tr>`),
         'No temperature edges yet. Run <code>whale scan --weather-only --dry-run</code>.')) +
     block('Track record',
       `$100 taker buy at the ask when first seen, after the weather fee. Brier score measures probability accuracy; lower is better. ${verdict}`,
-      table([H('Signals', 1), H('Open', 1), H('W-L', 1), H('Hit rate', 1), H('Avg entry', 1), H('ROI', 1), H('P&amp;L', 1), H('Brier, model', 1), H('Brier, market', 1)],
-        r.signals ? [`<tr><td class="num">${r.signals}</td><td class="num">${r.pending}</td><td class="num">${r.wins}-${r.losses}</td><td class="num">${settled ? pct(r.hit_rate, 1) : ''}</td><td class="num">${settled ? Number(r.avg_entry).toFixed(3) : ''}</td><td class="num">${settled ? signed(r.roi_pct, 1, '') + '%' : ''}</td><td class="num">${signed(r.pnl_usd)}</td><td class="num">${r.brier_model ?? ''}</td><td class="num">${r.brier_market ?? ''}</td></tr>`] : [],
+      table([H('Model'), H('Signals', 1), H('Open', 1), H('W-L', 1), H('Hit rate', 1), H('Avg entry', 1), H('ROI', 1), H('P&amp;L', 1), H('Brier, model', 1), H('Brier, market', 1)],
+        [weatherRecordRow('Normal', r), weatherRecordRow('Ensemble', w.ensemble_record || {})].filter(Boolean),
         'No weather signals tracked yet.'));
 }
 
@@ -577,7 +597,25 @@ function renderSharps() {
     block('Fills by sharp wallets', 'Sports fills of $500 or more from wallets graded sharp in that sport.', table(
       [H('Sport'), H('Market'), H('Side and outcome'), H('Price', 1), H('Notional', 1), H('Bets', 1), H('Shrunk ROI', 1), H('t', 1), H('Time')],
       (s.sharp_fills || []).filter(matchRow).map(r => `<tr><td>${esc(r.sport.toUpperCase())}</td><td class="wrap-text">${esc(r.title)}</td><td>${esc(r.side)} ${esc(r.outcome)}</td><td class="num">${Number(r.price).toFixed(3)}</td><td class="num strong">${usd(r.notional_usd)}</td><td class="num">${r.n_bets}</td><td class="num">${signed(r.shrunk_roi * 100, 1, '')}%</td><td class="num">${Number(r.t_stat).toFixed(2)}</td><td>${when(r.trade_ts)}</td></tr>`),
-      'No sharp fills yet. Run <code>whale scan --sharps-only --dry-run</code>.'));
+      'No sharp fills yet. Run <code>whale scan --sharps-only --dry-run</code>.')) +
+    insiderTimingBlocks();
+}
+
+function insiderTimingBlocks() {
+  const st = state.strategies || {};
+  const resTone = r => r === 'WIN' ? 'go' : r === 'LOSS' ? 'stop' : r === 'VOID' ? 'warn' : 'info';
+  const late = (st.signals || []).filter(x => x.strategy === 'insider-late:all').filter(matchRow).map(x => {
+    let d = {}; try { d = JSON.parse(x.detail || '{}'); } catch (e) {}
+    return `<tr class="${d.p_value != null && d.p_value < 0.05 && !d.truncated ? 'hot' : ''}"><td class="wrap-text">${esc(x.market)}</td><td class="strong">${esc(x.pick)}</td><td class="num">${d.fill_price == null ? '' : Number(d.fill_price).toFixed(3)}</td><td class="num strong">${usd(d.notional_usd)}</td><td class="num">${d.minutes_to_end ?? ''} min</td><td class="quiet">${esc((d.wallet || '').slice(0, 10))}</td><td class="num">${d.p_value == null ? '<span class="quiet">ungraded</span>' : Number(d.p_value).toFixed(4) + (d.truncated ? ' <span class="quiet">capped</span>' : '')}</td><td>${mark(x.result, resTone(x.result))}</td><td class="num">${x.pnl_per_100 == null ? '' : signed(x.pnl_per_100)}</td></tr>`;
+  });
+  const wallets = (st.timing_wallets || []).filter(matchRow).map(w => `<tr class="${w.p_value < 0.05 && !w.truncated ? 'hot' : ''}"><td class="strong">${esc(w.wallet.slice(0, 12))}</td><td class="num">${w.n_resolved}</td><td class="num">${w.wins}</td><td class="num">${Number(w.expected_wins).toFixed(1)}</td><td class="num">${Number(w.p_value).toFixed(4)}${w.truncated ? ' <span class="quiet">capped, not trusted</span>' : ''}</td><td class="num">${w.late_large_bets}</td></tr>`);
+  return block('Late large bets (insider timing)',
+    'Buys of $5,000 or more placed in the last hour before a market’s scheduled end, at prices still between 0.05 and 0.95. The p-value is the chance of the wallet’s win count if every bet won at the rate its entry price implied; under 0.05 (highlighted) is suspicious. Wallets with more than 500 resolved positions hit the API page cap, which skews the kept history toward winners, so their p-value is marked capped and not trusted. Sports markets end near kickoff, so there “late” means just before the game.',
+    table([H('Market'), H('Outcome'), H('Fill', 1), H('Size', 1), H('Before end', 1), H('Wallet'), H('Win p-value', 1), H('Result'), H('P&amp;L per $100', 1)], late,
+      'No late large bets flagged yet.')) +
+  block('Wallets behind late bets', 'Win record across all resolved positions of $20 or more.',
+    table([H('Wallet'), H('Resolved bets', 1), H('Wins', 1), H('Expected wins', 1), H('p-value', 1), H('Late large bets', 1)], wallets,
+      'No wallets graded yet.'));
 }
 
 function renderSports() {
@@ -603,13 +641,14 @@ function renderAll() {
 async function loadData() {
   const status = document.getElementById('lastUpdated');
   try {
-    const [ov, fd, sp, wx, pp] = await Promise.all(['/api/overview', '/api/feeds', '/api/sports', '/api/weather', '/api/paper'].map(u => fetch(u)));
+    const [ov, fd, sp, wx, pp, stg] = await Promise.all(['/api/overview', '/api/feeds', '/api/sports', '/api/weather', '/api/paper', '/api/strategies'].map(u => fetch(u)));
     if (!ov.ok || !fd.ok) throw new Error('API returned ' + (ov.ok ? fd.status : ov.status));
     state.overview = await ov.json();
     state.feeds = await fd.json();
     if (sp.ok) state.sports = await sp.json();
     if (wx.ok) state.weather = await wx.json();
     if (pp.ok) state.paper = await pp.json();
+    if (stg.ok) state.strategies = await stg.json();
     status.textContent = 'Updated ' + new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
     renderAll();
   } catch (err) {

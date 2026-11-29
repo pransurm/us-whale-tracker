@@ -6,8 +6,13 @@ first seen), settled from the market's resolution after the taker fee. Nothing h
 
 Strategies:
 - ``sharps:<sport>``: sports sharp consensus (3+ graded wallets on the same side)
-- ``weather:<bucket>:<side>``: temperature edges, where bucket is ``exact`` (one degree), ``range``
+- ``weather-normal:<bucket>:<side>`` / ``weather-ensemble:<bucket>:<side>``: temperature edges from the
+  normal model and the GFS+ECMWF ensemble-count model, where bucket is ``exact`` (one degree), ``range``
   (two-degree band) or ``tail`` (``or higher`` / ``or below``)
+- ``sniper:<band>``: outcomes asked at 0.95+ shortly before close, held to settlement
+- ``insider-late:<all|lowp>``: copy large fills placed in the last hour before a market's end;
+  ``lowp`` only when the wallet's win record has binomial p < 0.05 against its entry prices
+- ``btc5m:<up|down>``: BTC 5-minute Up/Down when 2+ Coinbase 1-minute indicators agree
 """
 
 from datetime import datetime, timezone
@@ -59,15 +64,29 @@ def paper_positions(db: Database) -> list[dict[str, Any]]:
                 "result": r["result"],
                 "pnl": r["pnl_per_100"],
             })
-        for r in conn.execute("SELECT * FROM weather_signals"):
+        for table, model in (("weather_signals", "normal"), ("weather_ensemble_signals", "ensemble")):
+            for r in conn.execute(f"SELECT * FROM {table}"):
+                out.append({
+                    "strategy": f"weather-{model}:{weather_bucket_kind(r['bucket'])}:{r['side'].lower()}",
+                    "family": f"weather-{model}",
+                    "market": f"{r['city']} {r['metric']} {r['target_date']}: {r['bucket']}",
+                    "pick": r["side"],
+                    "entry": round(float(r["entry_ask"]), 4),
+                    "stake": STAKE_USD,
+                    "opened_ts": int(r["first_seen_ts"]),
+                    "closed_ts": _ts(r["resolved_at"]),
+                    "result": r["result"],
+                    "pnl": r["pnl_per_100"],
+                })
+        for r in conn.execute("SELECT * FROM strategy_signals"):
             out.append({
-                "strategy": f"weather:{weather_bucket_kind(r['bucket'])}:{r['side'].lower()}",
-                "family": "weather",
-                "market": f"{r['city']} {r['metric']} {r['target_date']}: {r['bucket']}",
-                "pick": r["side"],
-                "entry": round(float(r["entry_ask"]), 4),
+                "strategy": r["strategy"],
+                "family": r["family"],
+                "market": r["market"],
+                "pick": r["pick"],
+                "entry": round(float(r["entry"]), 4),
                 "stake": STAKE_USD,
-                "opened_ts": int(r["first_seen_ts"]),
+                "opened_ts": int(r["opened_ts"]),
                 "closed_ts": _ts(r["resolved_at"]),
                 "result": r["result"],
                 "pnl": r["pnl_per_100"],
@@ -102,6 +121,7 @@ def _stats(label: str, positions: list[dict[str, Any]]) -> dict[str, Any]:
         "wins": wins,
         "losses": losses,
         "win_rate": round(100.0 * wins / decided, 1) if decided else None,
+        "worst_loss": round(min((p["pnl"] for p in closed), default=0.0), 2),
         "avg_entry": round(sum(p["entry"] for p in closed) / len(closed), 3) if closed else None,
         # Break-even win rate at these entry prices (ignoring fees), to compare with win_rate
         "breakeven_rate": round(100.0 * sum(p["entry"] for p in closed) / len(closed), 1) if closed else None,

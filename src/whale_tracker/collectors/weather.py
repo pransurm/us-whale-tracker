@@ -39,6 +39,11 @@ logger = logging.getLogger(__name__)
 
 DAILY_TEMPERATURE_TAG_ID = "103040"
 OPEN_METEO_URL = "https://api.open-meteo.com/v1/forecast"
+ENSEMBLE_URL = "https://ensemble-api.open-meteo.com/v1/ensemble"
+ENSEMBLE_MODELS = ("gfs025", "ecmwf_ifs025")  # 31 GFS (GEFS) + 51 ECMWF members
+# Add-k smoothing so a bucket no member hits is never priced at exactly 0 (or 1)
+ENSEMBLE_SMOOTH_K = 0.5
+SIGNAL_TABLES = {"normal": "weather_signals", "ensemble": "weather_ensemble_signals"}
 STATION_INFO_URL = "https://aviationweather.gov/api/data/stationinfo"
 FORECAST_MODELS = ("ecmwf_ifs025", "gfs_seamless", "icon_seamless")
 WEATHER_FEE_COEFF = CATEGORY_FEE_COEFF["weather"]
@@ -262,6 +267,77 @@ def fetch_forecast(
     return cache.get(key)
 
 
+def _parse_ensemble_body(body: dict[str, Any]) -> dict[str, Any]:
+    daily = body.get("daily") or {}
+    days: dict[date, dict[str, list[float]]] = {}
+    for i, d in enumerate(daily.get("time") or []):
+        out: dict[str, list[float]] = {"high": [], "low": []}
+        for key, vals in daily.items():
+            metric = "high" if key.startswith("temperature_2m_max") else "low" if key.startswith("temperature_2m_min") else None
+            if metric and isinstance(vals, list) and i < len(vals) and vals[i] is not None:
+                out[metric].append(float(vals[i]))
+        days[date.fromisoformat(d)] = out
+    return {"tz": body.get("timezone") or "UTC", "days": days}
+
+
+def prefetch_ensembles(
+    points: set[tuple[float, float, str]],
+    cache: dict[tuple, dict[str, Any] | None],
+    batch: int = 25,
+    attempts: int = 3,
+    backoff_s: float = 3.0,
+) -> None:
+    """Ensemble members for many stations per request, same long-timeout/retry pattern as prefetch_forecasts."""
+    import time
+
+    by_unit: dict[str, list[tuple[float, float]]] = {}
+    for lat, lon, unit in points:
+        if _forecast_key(lat, lon, unit) not in cache:
+            by_unit.setdefault(unit, []).append((lat, lon))
+    with httpx.Client(timeout=httpx.Timeout(60.0, connect=30.0)) as client:
+        for unit, coords in by_unit.items():
+            for i in range(0, len(coords), batch):
+                chunk = coords[i : i + batch]
+                params = {
+                    "latitude": ",".join(f"{la:.4f}" for la, _ in chunk),
+                    "longitude": ",".join(f"{lo:.4f}" for _, lo in chunk),
+                    "daily": "temperature_2m_max,temperature_2m_min",
+                    "models": ",".join(ENSEMBLE_MODELS),
+                    "timezone": "auto",
+                    "forecast_days": 5,
+                    "temperature_unit": "fahrenheit" if unit == "F" else "celsius",
+                }
+                for attempt in range(attempts):
+                    try:
+                        resp = client.get(ENSEMBLE_URL, params=params)
+                        resp.raise_for_status()
+                        bodies = resp.json()
+                        bodies = bodies if isinstance(bodies, list) else [bodies]
+                        for (la, lo), body in zip(chunk, bodies):
+                            cache[_forecast_key(la, lo, unit)] = _parse_ensemble_body(body)
+                        break
+                    except Exception as exc:
+                        logger.debug("Open-Meteo ensemble batch failed (attempt %d): %s", attempt + 1, exc)
+                        if attempt + 1 == attempts:
+                            ERRORS.setdefault("ensemble", f"{type(exc).__name__}: {str(exc)[:160]}")
+                            for la, lo in chunk:
+                                cache[_forecast_key(la, lo, unit)] = None
+                        else:
+                            time.sleep(backoff_s * (attempt + 1))
+
+
+def ensemble_probability(members: list[float], lower: float, upper: float, n_buckets: int = 10) -> float | None:
+    """Share of members whose whole-degree-rounded value lands in [lower, upper), add-k smoothed.
+
+    Settlement reports whole degrees, so a member at 80.4 counts as 80. ``n_buckets`` is the number of
+    outcomes the smoothing mass is spread over (a temperature event has about ten buckets)."""
+    if not members:
+        return None
+    hits = sum(1 for v in members if lower <= math.floor(v + 0.5) < upper)
+    k = ENSEMBLE_SMOOTH_K
+    return (hits + k) / (len(members) + k * n_buckets)
+
+
 def model_mu_sigma(values: list[float], unit: str, lead_hours: float) -> tuple[float, float] | None:
     if not values:
         return None
@@ -302,8 +378,12 @@ def scan_weather_edges(
     min_depth_usd: float | None = None,
     max_lead_hours: float = 96.0,
     now: datetime | None = None,
+    ensemble: bool = True,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Return (signals, stats). A signal is the better of YES/NO when its net edge >= min_edge.
+
+    Each market is priced by two models, tagged ``model``: ``normal`` (mean of three deterministic
+    models with a lead-time sigma) and ``ensemble`` (share of GFS+ECMWF ensemble members in the bucket).
 
     ``stats`` counts markets seen, priced and skipped per reason, plus the first error per stage."""
     min_edge = settings.weather_min_edge if min_edge is None else min_edge
@@ -329,6 +409,12 @@ def scan_weather_edges(
                 if st_m:
                     points.add((st_m["lat"], st_m["lon"], parsed_m["unit"]))
         prefetch_forecasts(points, forecast_cache)
+        ensemble_cache: dict[tuple, dict[str, Any] | None] = {}
+        if ensemble:
+            try:
+                prefetch_ensembles(points, ensemble_cache)
+            except Exception as exc:  # never lose the normal model because the ensemble host failed
+                ERRORS.setdefault("ensemble", f"{type(exc).__name__}: {str(exc)[:160]}")
 
         for m in markets:
             try:
@@ -368,16 +454,26 @@ def scan_weather_edges(
                     skip("no_model_values")
                     continue
                 lower, upper = bucket_bounds(parsed)
+                base = {"m": m, "parsed": parsed, "icao": icao, "station": st["name"], "day": day, "lead": lead, "tids": tids}
                 candidates.append({
-                    "m": m, "parsed": parsed, "icao": icao, "station": st["name"], "day": day, "lead": lead,
-                    "mu": ms[0], "sigma": ms[1], "prob": bucket_probability(ms[0], ms[1], lower, upper), "tids": tids,
+                    **base, "model": "normal", "mu": ms[0], "sigma": ms[1],
+                    "prob": bucket_probability(ms[0], ms[1], lower, upper),
                 })
+                ens = ensemble_cache.get(_forecast_key(st["lat"], st["lon"], parsed["unit"]))
+                members = ((ens or {}).get("days", {}).get(day) or {}).get(parsed["metric"]) or []
+                p_ens = ensemble_probability(members, lower, upper)
+                if p_ens is not None:
+                    candidates.append({
+                        **base, "model": "ensemble", "mu": statistics.fmean(members),
+                        "sigma": statistics.pstdev(members) if len(members) > 1 else 0.0, "prob": p_ens,
+                        "members": len(members),
+                    })
             except Exception as exc:
                 logger.debug("Skipping weather market %s: %s", m.get("slug", "?"), exc)
                 skip("error")
                 ERRORS.setdefault("market", f"{type(exc).__name__}: {str(exc)[:160]}")
 
-        books = fetch_clob_best_asks(client, [t for c in candidates for t in c["tids"]])
+        books = fetch_clob_best_asks(client, sorted({t for c in candidates for t in c["tids"]}))
 
     signals: list[dict[str, Any]] = []
     for c in candidates:
@@ -398,6 +494,8 @@ def scan_weather_edges(
             continue
         m, parsed = c["m"], c["parsed"]
         signals.append({
+            "model": c["model"],
+            "members": c.get("members"),
             "condition_id": str(m.get("conditionId") or ""),
             "side": side,
             "question": str(m.get("question") or ""),
@@ -417,7 +515,13 @@ def scan_weather_edges(
             "net_edge": round(edge, 4),
             "depth_usd": round(depth, 2),
         })
-    stats = {"markets": len(markets), "priced": len(candidates), "skipped": skips, "errors": dict(ERRORS)}
+    stats = {
+        "markets": len(markets),
+        "priced": sum(1 for c in candidates if c["model"] == "normal"),
+        "priced_ensemble": sum(1 for c in candidates if c["model"] == "ensemble"),
+        "skipped": skips,
+        "errors": dict(ERRORS),
+    }
     return sorted(signals, key=lambda s: s["net_edge"], reverse=True), stats
 
 
@@ -425,7 +529,7 @@ def scan_weather_edges(
 
 
 def record_weather_signals(db: Database, signals: list[dict[str, Any]], now_ts: int | None = None) -> int:
-    """Insert first sightings; later sightings only refresh the latest edge."""
+    """Insert first sightings into each model's table; later sightings only refresh the latest edge."""
     now = now_ts or int(datetime.now(timezone.utc).timestamp())
     cols = (
         "condition_id", "side", "question", "event_slug", "city", "station", "target_date", "metric", "bucket",
@@ -435,8 +539,9 @@ def record_weather_signals(db: Database, signals: list[dict[str, Any]], now_ts: 
     new = 0
     with db.connect() as conn:
         for s in signals:
+            table = SIGNAL_TABLES[s.get("model") or "normal"]
             cur = conn.execute(
-                f"INSERT OR IGNORE INTO weather_signals ({', '.join(cols)}, first_seen_ts, last_edge) "
+                f"INSERT OR IGNORE INTO {table} ({', '.join(cols)}, first_seen_ts, last_edge) "
                 f"VALUES ({', '.join('?' for _ in cols)}, ?, ?)",
                 (*[s[c] for c in cols], now, s["net_edge"]),
             )
@@ -444,16 +549,20 @@ def record_weather_signals(db: Database, signals: list[dict[str, Any]], now_ts: 
                 new += 1
             else:
                 conn.execute(
-                    "UPDATE weather_signals SET last_edge = ? WHERE condition_id = ? AND side = ? AND result = 'PENDING'",
+                    f"UPDATE {table} SET last_edge = ? WHERE condition_id = ? AND side = ? AND result = 'PENDING'",
                     (s["net_edge"], s["condition_id"], s["side"]),
                 )
     return new
 
 
 def settle_weather_signals(db: Database, client: httpx.Client | None = None) -> int:
-    """Settle PENDING signals whose markets have closed, from Gamma outcomePrices."""
+    """Settle PENDING signals of both models whose markets have closed, from Gamma outcomePrices."""
     with db.connect() as conn:
-        pending = [dict(r) for r in conn.execute("SELECT * FROM weather_signals WHERE result = 'PENDING'")]
+        pending = [
+            {**dict(r), "_table": table}
+            for table in SIGNAL_TABLES.values()
+            for r in conn.execute(f"SELECT * FROM {table} WHERE result = 'PENDING'")
+        ]
     if not pending:
         return 0
     own = client is None
@@ -486,6 +595,7 @@ def settle_weather_signals(db: Database, client: httpx.Client | None = None) -> 
             outcome = 1.0 if yes_won else 0.0
             mkt = r["market_yes_ask"] if r["market_yes_ask"] is not None else (1.0 - ask if r["side"] == "NO" else ask)
             updates.append({
+                "_table": r["_table"],
                 "condition_id": r["condition_id"], "side": r["side"],
                 "result": "WIN" if side_won else "LOSS",
                 "pnl_per_100": round(pnl, 2),
@@ -494,12 +604,13 @@ def settle_weather_signals(db: Database, client: httpx.Client | None = None) -> 
                 "resolved_at": now_s,
             })
         with db.connect() as conn:
-            conn.executemany(
-                """UPDATE weather_signals SET result = :result, pnl_per_100 = :pnl_per_100, brier_model = :brier_model,
-                   brier_market = :brier_market, resolved_at = :resolved_at
-                   WHERE condition_id = :condition_id AND side = :side""",
-                updates,
-            )
+            for table in SIGNAL_TABLES.values():
+                conn.executemany(
+                    f"""UPDATE {table} SET result = :result, pnl_per_100 = :pnl_per_100, brier_model = :brier_model,
+                       brier_market = :brier_market, resolved_at = :resolved_at
+                       WHERE condition_id = :condition_id AND side = :side""",
+                    [{k: v for k, v in u.items() if k != "_table"} for u in updates if u["_table"] == table],
+                )
         settled = len(updates)
     finally:
         if own:
@@ -507,9 +618,9 @@ def settle_weather_signals(db: Database, client: httpx.Client | None = None) -> 
     return settled
 
 
-def weather_track_record(db: Database) -> dict[str, Any]:
+def weather_track_record(db: Database, model: str = "normal") -> dict[str, Any]:
     with db.connect() as conn:
-        rows = [dict(r) for r in conn.execute("SELECT * FROM weather_signals")]
+        rows = [dict(r) for r in conn.execute(f"SELECT * FROM {SIGNAL_TABLES[model]}")]
     done = [r for r in rows if r["result"] in ("WIN", "LOSS")]
     wins = sum(1 for r in done if r["result"] == "WIN")
     n = len(done)

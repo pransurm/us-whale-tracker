@@ -247,6 +247,35 @@ CREATE TABLE IF NOT EXISTS weather_signals (
     PRIMARY KEY (condition_id, side)
 );
 
+CREATE TABLE IF NOT EXISTS weather_ensemble_signals (
+    condition_id TEXT NOT NULL,
+    side TEXT NOT NULL,
+    question TEXT NOT NULL,
+    event_slug TEXT NOT NULL,
+    city TEXT NOT NULL,
+    station TEXT NOT NULL,
+    target_date TEXT NOT NULL,
+    metric TEXT NOT NULL,
+    bucket TEXT NOT NULL,
+    unit TEXT NOT NULL,
+    lead_hours REAL NOT NULL,
+    model_mu REAL NOT NULL,
+    model_sigma REAL NOT NULL,
+    model_prob_yes REAL NOT NULL,
+    market_yes_ask REAL,
+    entry_ask REAL NOT NULL,
+    net_edge REAL NOT NULL,
+    last_edge REAL NOT NULL,
+    depth_usd REAL NOT NULL,
+    first_seen_ts INTEGER NOT NULL,
+    result TEXT NOT NULL DEFAULT 'PENDING',
+    pnl_per_100 REAL,
+    brier_model REAL,
+    brier_market REAL,
+    resolved_at TEXT,
+    PRIMARY KEY (condition_id, side)
+);
+
 CREATE TABLE IF NOT EXISTS reversion_backtest_runs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     sport TEXT NOT NULL,
@@ -278,6 +307,54 @@ CREATE TABLE IF NOT EXISTS sent_alerts (
     sent_at TEXT DEFAULT (datetime('now'))
 );
 
+CREATE TABLE IF NOT EXISTS strategy_signals (
+    strategy TEXT NOT NULL,
+    family TEXT NOT NULL,
+    signal_key TEXT NOT NULL,
+    condition_id TEXT NOT NULL,
+    token_id TEXT,
+    market TEXT NOT NULL,
+    pick TEXT NOT NULL,
+    entry REAL NOT NULL,
+    fee_coeff REAL NOT NULL,
+    opened_ts INTEGER NOT NULL,
+    end_ts INTEGER,
+    model_prob REAL,
+    detail TEXT,
+    result TEXT NOT NULL DEFAULT 'PENDING',
+    pnl_per_100 REAL,
+    brier_model REAL,
+    brier_market REAL,
+    resolved_at TEXT,
+    PRIMARY KEY (strategy, signal_key)
+);
+
+CREATE TABLE IF NOT EXISTS wallet_timing (
+    wallet TEXT PRIMARY KEY,
+    n_resolved INTEGER NOT NULL,
+    wins INTEGER NOT NULL,
+    expected_wins REAL NOT NULL,
+    p_value REAL NOT NULL,
+    late_large_bets INTEGER NOT NULL DEFAULT 0,
+    truncated INTEGER NOT NULL DEFAULT 0,
+    graded_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS strategy_backtest_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    strategy TEXT NOT NULL,
+    params TEXT NOT NULL,
+    trades INTEGER NOT NULL,
+    win_rate REAL,
+    breakeven_rate REAL,
+    roi_pct REAL,
+    t_stat REAL,
+    summary TEXT NOT NULL,
+    created_at TEXT DEFAULT (datetime('now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_strategy_signals_result ON strategy_signals(result);
+
 CREATE INDEX IF NOT EXISTS idx_insider_ticker_date ON insider_trades(ticker, filing_date);
 CREATE INDEX IF NOT EXISTS idx_congress_ticker_date ON congress_trades(ticker, disclosure_date);
 CREATE INDEX IF NOT EXISTS idx_vol_ticker_date ON volume_anomalies(ticker, trade_date);
@@ -291,6 +368,12 @@ CREATE INDEX IF NOT EXISTS idx_sharp_trades_ts ON sports_sharp_trades(trade_ts);
 CREATE INDEX IF NOT EXISTS idx_sharp_trades_market ON sports_sharp_trades(condition_id, outcome);
 CREATE INDEX IF NOT EXISTS idx_wallet_grades_graded ON wallet_sport_grades(wallet, graded_at);
 """
+
+
+# Columns added after a table first shipped: (table, column, declaration)
+MIGRATIONS = (
+    ("wallet_sport_grades", "p_value", "REAL"),
+)
 
 
 def make_hash(*parts: Any) -> str:
@@ -316,6 +399,10 @@ class Database:
     def init_schema(self) -> None:
         with self.connect() as conn:
             conn.executescript(SCHEMA_SQL)
+            for table, col, decl in MIGRATIONS:
+                cols = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
+                if col not in cols:
+                    conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
 
     def insert_ignore(self, table: str, rows: list[dict[str, Any]]) -> int:
         if not rows:
