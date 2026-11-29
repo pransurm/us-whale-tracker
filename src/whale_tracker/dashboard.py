@@ -1,6 +1,8 @@
 from fastapi import FastAPI
 from fastapi.responses import HTMLResponse
 
+from whale_tracker.collectors.sharp_record import sharp_track_record
+from whale_tracker.collectors.sharp_wallets import compute_sharp_consensus
 from whale_tracker.config import settings
 from whale_tracker.dashboard_ui import DASHBOARD_HTML
 from whale_tracker.db import Database
@@ -125,6 +127,43 @@ def get_feeds() -> dict:
         "alerts": alerts,
         "sports_backtests": sports_backtests,
         "counts": counts,
+    }
+
+
+@app.get("/api/sports")
+def get_sports() -> dict:
+    """Sports sharp consensus, its forward track record, sharp fills and reversion backtests."""
+    db.init_schema()
+    with db.connect() as conn:
+        signals = [
+            dict(r)
+            for r in conn.execute("SELECT * FROM sharp_signal_outcomes ORDER BY first_seen_ts DESC LIMIT 40").fetchall()
+        ]
+        sharp_fills = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT * FROM sports_sharp_trades WHERE grade = 'SHARP' ORDER BY trade_ts DESC LIMIT 50"
+            ).fetchall()
+        ]
+        reversion_runs = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT * FROM reversion_backtest_runs ORDER BY created_at DESC, taker_pnl DESC LIMIT 30"
+            ).fetchall()
+        ]
+        grades = {
+            r["grade"]: r["n"]
+            for r in conn.execute(
+                "SELECT grade, COUNT(*) AS n FROM wallet_sport_grades WHERE sport != '_none' GROUP BY grade"
+            ).fetchall()
+        }
+    return {
+        "consensus": compute_sharp_consensus(db, hours=24),
+        "record": sharp_track_record(db),
+        "signals": signals,
+        "sharp_fills": sharp_fills,
+        "reversion_runs": reversion_runs,
+        "grades": grades,
     }
 
 

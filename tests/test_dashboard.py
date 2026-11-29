@@ -150,3 +150,48 @@ def test_dashboard_routes(tmp_path: Path, monkeypatch) -> None:
     assert set(feeds.keys()) == {"insiders", "congress", "rvol", "uoa", "alerts", "sports_backtests", "counts"}
     assert feeds["counts"]["insider_trades"] == 1
     assert feeds["insiders"][0]["ticker"] == "MSFT"
+
+
+def test_dashboard_tabs_and_sports_api(tmp_path: Path, monkeypatch) -> None:
+    import time
+
+    from whale_tracker.collectors.sharp_record import record_consensus_signals
+
+    test_db = Database(tmp_path / "dash_sports.db")
+    test_db.init_schema()
+    monkeypatch.setattr(dashboard, "db", test_db)
+    now = int(time.time())
+    test_db.insert_ignore(
+        "sports_sharp_trades",
+        [
+            {
+                "dedup_hash": make_hash("DASH_SHARP", w),
+                "wallet": w, "sport": "nba", "grade": "SHARP", "n_bets": 40, "shrunk_roi": 0.08, "t_stat": 2.6,
+                "condition_id": "c1", "event_slug": "nba-a-b", "title": "A vs. B", "outcome": "A",
+                "side": "BUY", "price": 0.55, "notional_usd": 1_000.0, "trade_ts": now,
+            }
+            for w in ("w1", "w2", "w3")
+        ],
+    )
+    record_consensus_signals(
+        test_db,
+        [{"condition_id": "c1", "outcome": "A", "sport": "nba", "title": "A vs. B",
+          "sharp_wallets": 3, "sharp_usd": 3_000.0, "avg_price": 0.55}],
+    )
+
+    client = TestClient(dashboard.app)
+    html = client.get("/").text
+    for tab in (
+        "Radar Overview", "US Stock Whales", "US Equity Feeds", "Polymarket Arbs", "Polymarket Whales",
+        "Kalshi Whales", "Poly x Kalshi Arb", "Sports Backtest", "Sports Sharps",
+    ):
+        assert tab in html
+
+    resp = client.get("/api/sports")
+    assert resp.status_code == 200
+    sports = resp.json()
+    assert set(sports) == {"consensus", "record", "signals", "sharp_fills", "reversion_runs", "grades"}
+    assert sports["consensus"][0]["sharp_wallets"] == 3
+    assert len(sports["sharp_fills"]) == 3
+    assert sports["signals"][0]["result"] == "PENDING"
+    assert sports["record"][0]["group"] == "ALL"

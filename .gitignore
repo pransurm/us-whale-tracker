@@ -26,3 +26,6 @@ data/l2_cache/*.parquet
 .DS_Store
 .vscode/
 .idea/
+
+# Local Claude Code preview config
+.claude/
