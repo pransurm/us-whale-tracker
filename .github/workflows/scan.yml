@@ -129,3 +129,13 @@ jobs:
         with:
           path: data/tracker.db
           key: tracker-db-${{ github.run_id }}-${{ github.run_attempt }}
+
+      # Lets `whale sync` pull this run's database onto a local machine for the dashboard
+      - name: Upload SQLite database artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tracker-db
+          path: data/tracker.db
+          retention-days: 3
+          if-no-files-found: ignore

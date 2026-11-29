@@ -54,6 +54,7 @@ from whale_tracker.scoring import (
 )
 from whale_tracker.sports_backtest import run_reversion_backtest, run_sports_backtest
 from whale_tracker.paper import paper_summary
+from whale_tracker.sync import SyncError, sync_from_github
 
 logger = logging.getLogger(__name__)
 app = typer.Typer(help="us-whale-tracker: $0 US Stocks + Polymarket + Kalshi Scanner")
@@ -876,6 +877,22 @@ def _render_paper(db: Database, bankroll: float) -> None:
             f"${r['pnl']:+,.2f}", "-" if r["roi_pct"] is None else f"{r['roi_pct']:+.1f}%", f"${r['max_drawdown']:,.2f}",
         )
     console.print(t)
+
+
+@app.command()
+def sync(repo: str = typer.Option("", "--repo", help="GitHub repo owner/name (default: the git origin).")) -> None:
+    """Replace the local database with the one from the latest GitHub Actions run (local copy is backed up)."""
+    try:
+        res = sync_from_github(settings.db_path, repo=repo or None)
+    except SyncError as exc:
+        console.print(f"[red]Sync failed:[/red] {exc}")
+        raise typer.Exit(1)
+    age_min = (datetime.now(timezone.utc) - res["created_at"]).total_seconds() / 60
+    counts = ", ".join(f"{k} {v}" for k, v in res["counts"].items())
+    console.print(
+        f"[green]Synced[/green] {settings.db_path} from {res['repo']} run {res['run_id']} ({age_min:.0f} min old): {counts}"
+    )
+    console.print(f"Previous local database saved to {res['backup']}")
 
 
 @app.command()
