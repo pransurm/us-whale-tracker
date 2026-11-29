@@ -65,6 +65,10 @@ whale backtest-btc5m --days 3 --slippage 0.01 --min-agree 2
 # Paper account across every strategy ($100 flat per signal, $10,000 bankroll)
 whale paper
 
+# Public read-only dashboard: every scan on GitHub Actions publishes a snapshot to
+# https://pransurm.github.io/us-whale-tracker/ (anyone with the link can see it)
+whale export-site --out site   # build the same static snapshot locally
+
 # Launch local FastAPI dashboard (http://127.0.0.1:8000)
 whale serve --host 127.0.0.1 --port 8000
 ```

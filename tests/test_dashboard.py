@@ -200,3 +200,19 @@ def test_dashboard_tabs_and_sports_api(tmp_path: Path, monkeypatch) -> None:
     assert wx.status_code == 200
     assert set(wx.json()) == {"signals", "record", "ensemble_signals", "ensemble_record"}
     assert wx.json()["record"]["signals"] == 0
+
+
+def test_export_site_writes_static_snapshot(tmp_path) -> None:
+    import json
+
+    from whale_tracker.site_export import ENDPOINTS, export_site
+
+    db = Database(tmp_path / "site.db")
+    db.init_schema()
+    sizes = export_site(db, tmp_path / "site")
+    html = (tmp_path / "site" / "index.html").read_text()
+    assert "fetch('.' + u + '.json'" in html and ".map(u => fetch(u))" not in html
+    for name in ENDPOINTS:
+        assert isinstance(json.loads((tmp_path / "site" / "api" / f"{name}.json").read_text()), dict)
+    assert set(json.loads((tmp_path / "site" / "api" / "overview.json").read_text())) >= {"stocks", "pm_arbs"}
+    assert "index.html" in sizes
