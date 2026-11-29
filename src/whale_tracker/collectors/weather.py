@@ -185,43 +185,81 @@ def fetch_station(client: httpx.Client, icao: str, cache: dict[str, dict[str, An
     return cache[icao]
 
 
+def _parse_forecast_body(body: dict[str, Any]) -> dict[str, Any]:
+    daily = body.get("daily") or {}
+    days: dict[date, dict[str, list[float]]] = {}
+    for i, d in enumerate(daily.get("time") or []):
+        highs = [(daily.get(f"temperature_2m_max_{m}") or [None] * (i + 1))[i] for m in FORECAST_MODELS]
+        lows = [(daily.get(f"temperature_2m_min_{m}") or [None] * (i + 1))[i] for m in FORECAST_MODELS]
+        days[date.fromisoformat(d)] = {
+            "high": [float(v) for v in highs if v is not None],
+            "low": [float(v) for v in lows if v is not None],
+        }
+    return {"tz": body.get("timezone") or "UTC", "days": days}
+
+
+def _forecast_key(lat: float, lon: float, unit: str) -> tuple:
+    return (round(lat, 3), round(lon, 3), unit)
+
+
+def prefetch_forecasts(
+    points: set[tuple[float, float, str]],
+    cache: dict[tuple, dict[str, Any] | None],
+    batch: int = 50,
+    attempts: int = 3,
+    backoff_s: float = 3.0,
+) -> None:
+    """Fetch many stations per Open-Meteo request (comma-separated coordinates), with retries.
+
+    Some networks (GitHub Actions runners among them) see slow TLS handshakes to Open-Meteo, so this
+    uses few requests, a long connect timeout and retries instead of one short request per station.
+    """
+    import time
+
+    by_unit: dict[str, list[tuple[float, float]]] = {}
+    for lat, lon, unit in points:
+        if _forecast_key(lat, lon, unit) not in cache:
+            by_unit.setdefault(unit, []).append((lat, lon))
+    with httpx.Client(timeout=httpx.Timeout(45.0, connect=30.0)) as client:
+        for unit, coords in by_unit.items():
+            for i in range(0, len(coords), batch):
+                chunk = coords[i : i + batch]
+                params = {
+                    "latitude": ",".join(f"{la:.4f}" for la, _ in chunk),
+                    "longitude": ",".join(f"{lo:.4f}" for _, lo in chunk),
+                    "daily": "temperature_2m_max,temperature_2m_min",
+                    "models": ",".join(FORECAST_MODELS),
+                    "timezone": "auto",
+                    "forecast_days": 5,
+                    "temperature_unit": "fahrenheit" if unit == "F" else "celsius",
+                }
+                for attempt in range(attempts):
+                    try:
+                        resp = client.get(OPEN_METEO_URL, params=params)
+                        resp.raise_for_status()
+                        bodies = resp.json()
+                        bodies = bodies if isinstance(bodies, list) else [bodies]
+                        for (la, lo), body in zip(chunk, bodies):
+                            cache[_forecast_key(la, lo, unit)] = _parse_forecast_body(body)
+                        break
+                    except Exception as exc:
+                        logger.debug("Open-Meteo batch failed (attempt %d): %s", attempt + 1, exc)
+                        if attempt + 1 == attempts:
+                            ERRORS.setdefault("forecast", f"{type(exc).__name__}: {str(exc)[:160]}")
+                            for la, lo in chunk:
+                                cache[_forecast_key(la, lo, unit)] = None
+                        else:
+                            time.sleep(backoff_s * (attempt + 1))
+
+
 def fetch_forecast(
     client: httpx.Client, lat: float, lon: float, unit: str, cache: dict[tuple, dict[str, Any] | None]
 ) -> dict[str, Any] | None:
     """{'tz': ..., 'days': {date: {'high': [per-model], 'low': [per-model]}}} in the market's unit."""
-    key = (round(lat, 3), round(lon, 3), unit)
-    if key in cache:
-        return cache[key]
-    try:
-        resp = client.get(
-            OPEN_METEO_URL,
-            params={
-                "latitude": lat,
-                "longitude": lon,
-                "daily": "temperature_2m_max,temperature_2m_min",
-                "models": ",".join(FORECAST_MODELS),
-                "timezone": "auto",
-                "forecast_days": 5,
-                "temperature_unit": "fahrenheit" if unit == "F" else "celsius",
-            },
-        )
-        resp.raise_for_status()
-        body = resp.json()
-        daily = body.get("daily") or {}
-        days: dict[date, dict[str, list[float]]] = {}
-        for i, d in enumerate(daily.get("time") or []):
-            highs = [daily.get(f"temperature_2m_max_{m}", [None] * (i + 1))[i] for m in FORECAST_MODELS]
-            lows = [daily.get(f"temperature_2m_min_{m}", [None] * (i + 1))[i] for m in FORECAST_MODELS]
-            days[date.fromisoformat(d)] = {
-                "high": [float(v) for v in highs if v is not None],
-                "low": [float(v) for v in lows if v is not None],
-            }
-        cache[key] = {"tz": body.get("timezone") or "UTC", "days": days}
-    except Exception as exc:
-        logger.debug("Open-Meteo forecast failed for %s: %s", key, exc)
-        ERRORS.setdefault("forecast", f"{type(exc).__name__}: {str(exc)[:160]}")
-        cache[key] = None
-    return cache[key]
+    key = _forecast_key(lat, lon, unit)
+    if key not in cache:
+        prefetch_forecasts({(lat, lon, unit)}, cache)
+    return cache.get(key)
 
 
 def model_mu_sigma(values: list[float], unit: str, lead_hours: float) -> tuple[float, float] | None:
@@ -282,6 +320,16 @@ def scan_weather_edges(
 
     with httpx.Client(timeout=httpx.Timeout(20.0, connect=6.0)) as client:
         markets = fetch_temperature_markets(client)
+        points: set[tuple[float, float, str]] = set()
+        for m in markets:
+            parsed_m = parse_temperature_question(str(m.get("question") or ""))
+            icao_m = station_from_source(m.get("resolutionSource"))
+            if parsed_m and icao_m:
+                st_m = fetch_station(client, icao_m, station_cache)
+                if st_m:
+                    points.add((st_m["lat"], st_m["lon"], parsed_m["unit"]))
+        prefetch_forecasts(points, forecast_cache)
+
         for m in markets:
             try:
                 parsed = parse_temperature_question(str(m.get("question") or ""))

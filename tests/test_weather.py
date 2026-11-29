@@ -187,3 +187,29 @@ def test_record_settle_and_track_record(tmp_path: Path) -> None:
     # Brier: model said 0.35 and 0.05 for YES; market said 0.20 and 0.20; both resolved YES
     assert rec["brier_model"] == pytest.approx(((0.65 ** 2) + (0.95 ** 2)) / 2, abs=1e-3)
     assert rec["brier_market"] == pytest.approx(((0.80 ** 2) + (0.80 ** 2)) / 2, abs=1e-3)
+
+
+@respx.mock
+def test_prefetch_forecasts_batches_stations_and_retries() -> None:
+    from whale_tracker.collectors.weather import prefetch_forecasts
+
+    def body(tz: str, hi: float) -> dict:
+        return {"timezone": tz, "daily": {"time": ["2026-12-01"], **{
+            f"temperature_2m_{k}_{m}": [hi if k == "max" else hi - 10]
+            for k in ("max", "min") for m in ("ecmwf_ifs025", "gfs_seamless", "icon_seamless")}}}
+
+    calls = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise httpx.ConnectTimeout("handshake timed out")
+        assert request.url.params["latitude"].count(",") == 1  # both stations in one request
+        return httpx.Response(200, json=[body("America/Chicago", 70.0), body("America/New_York", 50.0)])
+
+    respx.get(OPEN_METEO_URL).mock(side_effect=handler)
+    cache: dict = {}
+    prefetch_forecasts({(29.6, -95.3, "F"), (40.8, -73.9, "F")}, cache, backoff_s=0)
+    assert calls["n"] == 2
+    highs = sorted(v["days"][__import__("datetime").date(2026, 12, 1)]["high"][0] for v in cache.values())
+    assert highs == [50.0, 70.0]
