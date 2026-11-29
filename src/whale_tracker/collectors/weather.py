@@ -44,6 +44,9 @@ FORECAST_MODELS = ("ecmwf_ifs025", "gfs_seamless", "icon_seamless")
 WEATHER_FEE_COEFF = CATEGORY_FEE_COEFF["weather"]
 STAKE_USD = 100.0
 
+# First error message per stage from the latest scan, so a run log can say why markets were skipped
+ERRORS: dict[str, str] = {}
+
 # Day-ahead 2 m daily high/low forecast RMSE in °F by lead time (NOAA/ECMWF verification)
 SIGMA_F_BY_HOURS = ((0, 1.0), (12, 1.8), (24, 2.5), (48, 3.5), (72, 4.5), (96, 5.5))
 
@@ -177,6 +180,7 @@ def fetch_station(client: httpx.Client, icao: str, cache: dict[str, dict[str, An
             cache[icao] = {"lat": float(rows[0]["lat"]), "lon": float(rows[0]["lon"]), "name": rows[0].get("site", icao)} if rows else None
         except Exception as exc:
             logger.debug("Station lookup failed for %s: %s", icao, exc)
+            ERRORS.setdefault("station", f"{type(exc).__name__}: {str(exc)[:160]}")
             cache[icao] = None
     return cache[icao]
 
@@ -215,6 +219,7 @@ def fetch_forecast(
         cache[key] = {"tz": body.get("timezone") or "UTC", "days": days}
     except Exception as exc:
         logger.debug("Open-Meteo forecast failed for %s: %s", key, exc)
+        ERRORS.setdefault("forecast", f"{type(exc).__name__}: {str(exc)[:160]}")
         cache[key] = None
     return cache[key]
 
@@ -259,38 +264,60 @@ def scan_weather_edges(
     min_depth_usd: float | None = None,
     max_lead_hours: float = 96.0,
     now: datetime | None = None,
-) -> tuple[list[dict[str, Any]], int]:
-    """Return (signals, markets_priced). A signal is the better of YES/NO when its net edge >= min_edge."""
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Return (signals, stats). A signal is the better of YES/NO when its net edge >= min_edge.
+
+    ``stats`` counts markets seen, priced and skipped per reason, plus the first error per stage."""
     min_edge = settings.weather_min_edge if min_edge is None else min_edge
     min_depth = settings.weather_min_depth_usd if min_depth_usd is None else min_depth_usd
     now = now or datetime.now(timezone.utc)
     station_cache: dict[str, dict[str, Any] | None] = {}
     forecast_cache: dict[tuple, dict[str, Any] | None] = {}
     candidates: list[dict[str, Any]] = []
+    skips: dict[str, int] = {}
+    ERRORS.clear()
+
+    def skip(reason: str) -> None:
+        skips[reason] = skips.get(reason, 0) + 1
 
     with httpx.Client(timeout=httpx.Timeout(20.0, connect=6.0)) as client:
-        for m in fetch_temperature_markets(client):
+        markets = fetch_temperature_markets(client)
+        for m in markets:
             try:
                 parsed = parse_temperature_question(str(m.get("question") or ""))
                 icao = station_from_source(m.get("resolutionSource"))
                 tids = _extract_token_ids(m)
                 outcomes = [str(o).lower() for o in _parse_json_list(m.get("outcomes"))]
-                if not parsed or not icao or len(tids) != 2 or outcomes[:2] != ["yes", "no"]:
+                if not parsed or len(tids) != 2 or outcomes[:2] != ["yes", "no"]:
+                    skip("unparsed")
+                    continue
+                if not icao:
+                    skip("no_station")
                     continue
                 day = target_date(parsed, m.get("endDate"))
+                if not day:
+                    skip("no_date")
+                    continue
                 st = fetch_station(client, icao, station_cache)
-                if not day or not st:
+                if not st:
+                    skip("station_lookup")
                     continue
                 fc = fetch_forecast(client, st["lat"], st["lon"], parsed["unit"], forecast_cache)
-                if not fc or day not in fc["days"]:
+                if not fc:
+                    skip("forecast_fetch")
+                    continue
+                if day not in fc["days"]:
+                    skip("date_not_in_forecast")
                     continue
                 # Lead time to the hour the extreme usually occurs: ~15:00 local for highs, ~06:00 for lows
                 peak = datetime(day.year, day.month, day.day, 15 if parsed["metric"] == "high" else 6, tzinfo=ZoneInfo(fc["tz"]))
                 lead = (peak - now).total_seconds() / 3600.0
                 if lead < 2.0 or lead > max_lead_hours:
-                    continue  # intraday observations dominate, or too far out for a daily forecast
+                    skip("lead_time")  # intraday observations dominate, or too far out for a daily forecast
+                    continue
                 ms = model_mu_sigma(fc["days"][day][parsed["metric"]], parsed["unit"], lead)
                 if not ms:
+                    skip("no_model_values")
                     continue
                 lower, upper = bucket_bounds(parsed)
                 candidates.append({
@@ -299,6 +326,8 @@ def scan_weather_edges(
                 })
             except Exception as exc:
                 logger.debug("Skipping weather market %s: %s", m.get("slug", "?"), exc)
+                skip("error")
+                ERRORS.setdefault("market", f"{type(exc).__name__}: {str(exc)[:160]}")
 
         books = fetch_clob_best_asks(client, [t for c in candidates for t in c["tids"]])
 
@@ -340,7 +369,8 @@ def scan_weather_edges(
             "net_edge": round(edge, 4),
             "depth_usd": round(depth, 2),
         })
-    return sorted(signals, key=lambda s: s["net_edge"], reverse=True), len(candidates)
+    stats = {"markets": len(markets), "priced": len(candidates), "skipped": skips, "errors": dict(ERRORS)}
+    return sorted(signals, key=lambda s: s["net_edge"], reverse=True), stats
 
 
 # --- forward track record ----------------------------------------------------------------------------

@@ -140,8 +140,8 @@ def test_scan_weather_edges_end_to_end() -> None:
 
     respx.post(f"{CLOB_BASE}/books").mock(side_effect=books)
 
-    signals, priced = scan_weather_edges(min_edge=0.05, min_depth_usd=25, now=NOW)
-    assert priced == 3
+    signals, stats = scan_weather_edges(min_edge=0.05, min_depth_usd=25, now=NOW)
+    assert stats["priced"] == 3 and stats["markets"] == 4 and stats["skipped"] == {"unparsed": 1}
     assert om.call_count == 1  # one forecast per station and unit
     by_cid = {s["condition_id"]: s for s in signals}
     assert set(by_cid) == {"c_mid", "c_tail"}

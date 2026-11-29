@@ -501,9 +501,16 @@ def _run_weather_scan(db: Database) -> list[dict[str, Any]]:
     """Price daily-temperature buckets from forecasts, record edges, and settle closed ones."""
     signals: list[dict[str, Any]] = []
     try:
-        signals, priced = scan_weather_edges()
+        signals, stats = scan_weather_edges()
         new = record_weather_signals(db, signals)
-        console.print(f"[cyan]Weather Edges:[/cyan] priced {priced} temperature markets, {len(signals)} edges, {new} newly tracked")
+        console.print(
+            f"[cyan]Weather Edges:[/cyan] {stats['markets']} temperature markets, priced {stats['priced']}, "
+            f"{len(signals)} edges, {new} newly tracked"
+        )
+        if stats["skipped"]:
+            console.print(f"[cyan]Weather skipped:[/cyan] {stats['skipped']}")
+        for stage, err in stats["errors"].items():
+            console.print(f"[yellow]Weather {stage} error:[/yellow] {err}")
     except Exception as exc:
         console.print(f"[red]Weather scan failed:[/red] {exc}")
     try:
