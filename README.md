@@ -97,7 +97,7 @@ Use `whale scan --cross-only --discover-pairs --dry-run` to populate `cross_cand
 
 The included [scan.yml](.github/workflows/scan.yml) workflow runs 24/7 on GitHub Actions. Each run takes about 75 seconds and is billed as 2 minutes, so the full schedule uses roughly 3,700 minutes a month: free and unlimited in a **public** repository, but over the 2,000-minute free allowance of a private one. Secrets stay private either way, though run logs of a public repo are readable by anyone. GitHub disables scheduled workflows in a public repo after 60 days with no commits, so push something or re-enable the workflow if alerts stop.
 
-- **Schedule**: Every 30 minutes 24/7 (`0,30 * * * *`) plus every 15 minutes during US market hours (`15,45 13-21 * * 1-5`).
+- **Schedule**: Every 30 minutes 24/7 (`7,37 * * * *`) plus every 15 minutes during US market hours (`22,52 13-21 * * 1-5`), off the busy :00/:30 slots.
 - **Auto Market-Hours Routing**: Checks `TZ="America/New_York"` (`Mon-Fri 09:30-16:30 ET`, auto-handling EST/EDT) to run full `whale scan` when US markets are open and `--polymarket-only --kalshi-only --cross-only` off-hours.
 - **SQLite Persistence**: Restores `data/tracker.db` via `actions/cache/restore@v4`, executes `PRAGMA wal_checkpoint(TRUNCATE);` in `if: always()`, and saves via `actions/cache/save@v4` so alert deduplication (`sent_alerts`) persists across runs.
 - **Manual Triggers**: Run anytime from GitHub **Actions -> Whale Tracker 24/7 Scan -> Run workflow** with `mode` (`auto`, `all`, `stocks-only`, `polymarket-only`, `kalshi-only`, `cross-only`) and `dry_run`.

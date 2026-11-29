@@ -2,10 +2,10 @@ name: Whale Tracker 24/7 Scan
 
 on:
   schedule:
-    # 24/7 every 30 minutes (Polymarket & Kalshi always; full US stocks during NY market hours)
-    - cron: "0,30 * * * *"
+    # 24/7 every 30 minutes, off the busy :00/:30 slots where GitHub drops scheduled jobs (Polymarket & Kalshi always; full US stocks during NY market hours)
+    - cron: "7,37 * * * *"
     # Extra 15-minute cadence across US market hours (covers both EDT and EST windows Mon-Fri)
-    - cron: "15,45 13-21 * * 1-5"
+    - cron: "22,52 13-21 * * 1-5"
   workflow_dispatch:
     inputs:
       mode:
