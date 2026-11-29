@@ -215,6 +215,7 @@ DASHBOARD_HTML = r"""<!doctype html>
   <nav class="legend" role="tablist" aria-label="Sections">
     <span class="group">Overview</span>
     <button class="key" role="tab" data-tab="overview" aria-selected="true" onclick="showTab('overview')">Radar Overview</button>
+    <button class="key" role="tab" data-tab="paper" aria-selected="false" onclick="showTab('paper')">Paper Trading <span class="n" id="cnt-paper">0</span></button>
     <span class="group">US equities</span>
     <button class="key" role="tab" data-tab="stocks" aria-selected="false" onclick="showTab('stocks')">US Stock Whales <span class="n" id="cnt-stocks">0</span></button>
     <button class="key" role="tab" data-tab="feeds" aria-selected="false" onclick="showTab('feeds')">US Equity Feeds <span class="n" id="cnt-feeds">0</span></button>
@@ -231,6 +232,7 @@ DASHBOARD_HTML = r"""<!doctype html>
 
   <main>
     <div id="overview" class="panel active" role="tabpanel"></div>
+    <div id="paper" class="panel" role="tabpanel"></div>
     <div id="stocks" class="panel" role="tabpanel"></div>
     <div id="feeds" class="panel" role="tabpanel"></div>
     <div id="arbs" class="panel" role="tabpanel"></div>
@@ -250,6 +252,7 @@ const state = {
   feeds: { insiders: [], congress: [], rvol: [], uoa: [], alerts: [], sports_backtests: [], counts: {} },
   sports: { consensus: [], record: [], signals: [], sharp_fills: [], reversion_runs: [], grades: {} },
   weather: { signals: [], record: {} },
+  paper: { bankroll: 10000, equity: 10000, cash: 10000, total: {}, families: [], strategies: [], curve: [], open_positions: [], recent_closed: [] },
   feedFilter: 'All', arbFilter: 'All', whaleFilter: 'All', kalshiFilter: 'All',
   timer: null
 };
@@ -360,6 +363,7 @@ function renderSoundings() {
   set('cnt-whales', o.pm_whales.length);
   set('cnt-kalshi', o.kalshi_whales.length);
   set('cnt-cross', o.cross_arbs.length + o.cross_candidates.length);
+  set('cnt-paper', (state.paper.total || {}).open || 0);
   set('cnt-weather', (state.weather.signals || []).filter(w => w.result === 'PENDING').length);
   set('cnt-sharps',(s.consensus || []).length + (s.sharp_fills || []).length);
   set('cnt-sports', (f.sports_backtests || []).length + (s.reversion_runs || []).length);
@@ -492,6 +496,43 @@ function renderCross() {
       'No candidates yet. Run <code>whale scan --cross-only --discover-pairs --dry-run</code>.'));
 }
 
+function equityCurve(curve, bankroll) {
+  if (!curve.length) return '';
+  const pts = [{ equity: bankroll }, ...curve];
+  const w = 640, h = 140, pad = 8;
+  const vals = pts.map(p => p.equity);
+  const lo = Math.min(...vals, bankroll), hi = Math.max(...vals, bankroll);
+  const span = hi - lo || 1;
+  const x = i => pad + (i / Math.max(1, pts.length - 1)) * (w - pad * 2);
+  const y = v => h - pad - ((v - lo) / span) * (h - pad * 2);
+  const d = pts.map((p, i) => (i ? 'L' : 'M') + x(i).toFixed(1) + ' ' + y(p.equity).toFixed(1)).join('');
+  const last = vals[vals.length - 1];
+  return `<svg viewBox="0 0 ${w} ${h}" role="img" aria-label="Paper equity from ${usd(bankroll)} to ${usd(last, 2)}" style="width:100%;max-width:720px;height:auto;display:block;margin:4px 0 8px">
+    <line x1="${pad}" x2="${w - pad}" y1="${y(bankroll)}" y2="${y(bankroll)}" stroke="var(--rule)" stroke-dasharray="4 4"/>
+    <path d="${d}" fill="none" stroke="${last >= bankroll ? 'var(--sound)' : 'var(--buoy)'}" stroke-width="2"/>
+  </svg>`;
+}
+
+function strategyRows(list, top) {
+  return list.map(r => `<tr class="${top ? 'hot' : ''}"><td class="${top ? 'strong' : ''}">${esc(top ? r.strategy.charAt(0).toUpperCase() + r.strategy.slice(1) : r.strategy)}</td><td class="num">${r.positions}</td><td class="num">${r.open}</td><td class="num">${r.closed}</td><td class="num">${r.wins}-${r.losses}</td><td class="num">${r.win_rate == null ? '' : pct(r.win_rate, 1)}</td><td class="num quiet">${r.breakeven_rate == null ? '' : pct(r.breakeven_rate, 1)}</td><td class="num">${signed(r.pnl)}</td><td class="num">${r.roi_pct == null ? '' : signed(r.roi_pct, 1, '') + '%'}</td><td class="num">${usd(r.max_drawdown, 2)}</td></tr>`);
+}
+
+function renderPaper() {
+  const p = state.paper, t = p.total || {};
+  const head = [H('Strategy'), H('Signals', 1), H('Open', 1), H('Closed', 1), H('W-L', 1), H('Win rate', 1), H('Break-even', 1), H('P&amp;L', 1), H('ROI', 1), H('Max drawdown', 1)];
+  const resTone = x => x === 'WIN' ? 'go' : x === 'LOSS' ? 'stop' : x === 'VOID' || x === 'NO_FILL' ? 'warn' : 'info';
+  const posRow = q => `<tr><td class="quiet">${esc(q.strategy)}</td><td class="wrap-text">${esc(q.market)}</td><td class="strong">${esc(q.pick)}</td><td class="num">${Number(q.entry).toFixed(3)}</td><td>${when(q.opened_ts)}</td><td>${mark(q.result, resTone(q.result))}</td><td class="num">${q.pnl == null ? '' : signed(q.pnl)}</td></tr>`;
+  const posHead = [H('Strategy'), H('Market'), H('Pick'), H('Entry', 1), H('Opened'), H('Status'), H('P&amp;L', 1)];
+  document.getElementById('paper').innerHTML =
+    block('Paper account',
+      `Every sharp and weather signal is a $100 paper bet at the price you could have taken, settled after fees. Signals priced above 0.97 or below 0.03 count as no fill. Starting bankroll ${usd(p.bankroll)}; equity ${usd(p.equity, 2)}, cash ${usd(p.cash, 2)}, ${t.open || 0} open. A strategy has an edge only if its win rate stays above break-even over many closed bets.`,
+      equityCurve(p.curve || [], p.bankroll) +
+      table(head, [...strategyRows(p.families || [], true), ...strategyRows(p.strategies || [], false)],
+        'No paper positions yet. They appear as sharp and weather signals are recorded.')) +
+    block('Open positions', '', table(posHead, (p.open_positions || []).filter(matchRow).map(posRow), 'No open positions.')) +
+    block('Recently settled', '', table(posHead, (p.recent_closed || []).filter(matchRow).map(posRow), 'Nothing has settled yet.'));
+}
+
 function renderWeather() {
   const w = state.weather, r = w.record || {};
   const settled = (r.wins || 0) + (r.losses || 0);
@@ -556,18 +597,19 @@ function renderSports() {
 
 function renderAll() {
   renderSoundings(); renderOverview(); renderStocks(); renderFeeds(); renderArbs();
-  renderWhales(); renderKalshi(); renderCross(); renderWeather(); renderSharps(); renderSports();
+  renderWhales(); renderKalshi(); renderCross(); renderWeather(); renderSharps(); renderSports(); renderPaper();
 }
 
 async function loadData() {
   const status = document.getElementById('lastUpdated');
   try {
-    const [ov, fd, sp, wx] = await Promise.all(['/api/overview', '/api/feeds', '/api/sports', '/api/weather'].map(u => fetch(u)));
+    const [ov, fd, sp, wx, pp] = await Promise.all(['/api/overview', '/api/feeds', '/api/sports', '/api/weather', '/api/paper'].map(u => fetch(u)));
     if (!ov.ok || !fd.ok) throw new Error('API returned ' + (ov.ok ? fd.status : ov.status));
     state.overview = await ov.json();
     state.feeds = await fd.json();
     if (sp.ok) state.sports = await sp.json();
     if (wx.ok) state.weather = await wx.json();
+    if (pp.ok) state.paper = await pp.json();
     status.textContent = 'Updated ' + new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
     renderAll();
   } catch (err) {

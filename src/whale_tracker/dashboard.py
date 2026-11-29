@@ -7,6 +7,7 @@ from whale_tracker.collectors.weather import weather_track_record
 from whale_tracker.config import settings
 from whale_tracker.dashboard_ui import DASHBOARD_HTML
 from whale_tracker.db import Database
+from whale_tracker.paper import paper_summary
 from whale_tracker.scoring import compute_confluence_scores
 
 app = FastAPI(title="Whale, Polymarket & Kalshi Radar")
@@ -180,6 +181,13 @@ def get_weather() -> dict:
             ).fetchall()
         ]
     return {"signals": signals, "record": weather_track_record(db)}
+
+
+@app.get("/api/paper")
+def get_paper() -> dict:
+    """Paper-trading account across sharp and weather signal strategies."""
+    db.init_schema()
+    return paper_summary(db)
 
 
 @app.get("/", response_class=HTMLResponse)

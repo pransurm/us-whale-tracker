@@ -53,6 +53,7 @@ from whale_tracker.scoring import (
     is_high_conviction_pm_whale,
 )
 from whale_tracker.sports_backtest import run_reversion_backtest, run_sports_backtest
+from whale_tracker.paper import paper_summary
 
 logger = logging.getLogger(__name__)
 app = typer.Typer(help="us-whale-tracker: $0 US Stocks + Polymarket + Kalshi Scanner")
@@ -266,6 +267,7 @@ def _render_sports_extension_tables(db: Database, days: int = 7) -> None:
     console.print(t_sc)
     _render_sharp_record_table(db)
     _render_weather_tables(db)
+    _render_paper(db, 10_000.0)
 
     since_ts = int((datetime.now(timezone.utc) - timedelta(days=days)).timestamp())
     with db.connect() as conn:
@@ -853,6 +855,40 @@ def backtest_reversion(
     console.print(table)
     if grid_search:
         console.print("[yellow]Grid results are in-sample: the best row is optimistic until confirmed on new games.[/yellow]")
+
+
+def _render_paper(db: Database, bankroll: float) -> None:
+    s = paper_summary(db, bankroll=bankroll)
+    tot = s["total"]
+    console.print(
+        f"[bold]Paper account:[/bold] start ${s['bankroll']:,.0f}, equity ${s['equity']:,.2f}, "
+        f"cash ${s['cash']:,.2f}, {tot['open']} open (${tot['open_stake']:,.0f} staked), {tot['closed']} closed"
+    )
+    t = Table(title="Paper Trading by Strategy ($100 flat per signal, after fees)")
+    for col in ("Strategy", "Signals", "Open", "Closed", "W-L", "Win %", "Break-even %", "PnL", "ROI", "Max DD"):
+        t.add_column(col, justify="left" if col == "Strategy" else "right")
+    for r in s["families"] + s["strategies"]:
+        t.add_row(
+            r["strategy"].upper() if ":" not in r["strategy"] else "  " + r["strategy"],
+            str(r["positions"]), str(r["open"]), str(r["closed"]), f"{r['wins']}-{r['losses']}",
+            "-" if r["win_rate"] is None else f"{r['win_rate']:.1f}%",
+            "-" if r["breakeven_rate"] is None else f"{r['breakeven_rate']:.1f}%",
+            f"${r['pnl']:+,.2f}", "-" if r["roi_pct"] is None else f"{r['roi_pct']:+.1f}%", f"${r['max_drawdown']:,.2f}",
+        )
+    console.print(t)
+
+
+@app.command()
+def paper(bankroll: float = typer.Option(10_000.0, "--bankroll", help="Starting paper bankroll in USD.")) -> None:
+    """Show the paper-trading account: every sharp and weather signal as a $100 position, settled after fees."""
+    db = _get_db()
+    db.init_schema()
+    _update_sharp_record(db)
+    try:
+        console.print(f"[cyan]Weather settlement:[/cyan] {settle_weather_signals(db)} settled")
+    except Exception as exc:
+        console.print(f"[red]Weather settlement failed:[/red] {exc}")
+    _render_paper(db, bankroll)
 
 
 @app.command(name="sharp-record")
