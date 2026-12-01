@@ -1,7 +1,8 @@
 import logging
 import time
-from datetime import date
+from datetime import date, datetime
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 import yfinance as yf
@@ -10,10 +11,22 @@ from whale_tracker.config import settings
 from whale_tracker.db import make_hash
 
 logger = logging.getLogger(__name__)
+NY_TZ = ZoneInfo("America/New_York")
 
 
-def scan_volume_anomalies(tickers: list[str]) -> list[dict[str, Any]]:
-    """Stage 1: Batch-download 1mo daily OHLCV and flag RVOL spikes."""
+def _intraday_session_fraction(trade_date: str, now: datetime | None = None) -> float:
+    """Elapsed RTH fraction (min 15/390) when scanning today's active NY session; 1.0 otherwise."""
+    ny_now = (now or datetime.now(NY_TZ)).astimezone(NY_TZ)
+    if ny_now.date().isoformat() != trade_date or ny_now.weekday() > 4:
+        return 1.0
+    mins = ny_now.hour * 60 + ny_now.minute
+    if 570 <= mins < 960:
+        return max((mins - 570) / 390.0, 15.0 / 390.0)
+    return 1.0
+
+
+def scan_volume_anomalies(tickers: list[str], now: datetime | None = None) -> list[dict[str, Any]]:
+    """Stage 1: Batch-download 1mo daily OHLCV and flag RVOL spikes (time-of-day normalized intraday)."""
     if not tickers:
         return []
 
@@ -52,14 +65,15 @@ def scan_volume_anomalies(tickers: list[str]) -> list[dict[str, Any]]:
                 continue
 
             vol = int(latest["Volume"])
-            rvol = round(vol / avg_vol, 2)
+            trade_date = str(df.index[-1].date())
+            expected_vol = avg_vol * _intraday_session_fraction(trade_date, now=now)
+            rvol = round(vol / expected_vol, 2)
             if rvol < settings.rvol_threshold:
                 continue
 
             close = round(float(latest["Close"]), 2)
             prev_close = float(prev["Close"])
             pct_chg = round(((close - prev_close) / prev_close) * 100, 2) if prev_close > 0 else 0.0
-            trade_date = str(df.index[-1].date())
 
             rows.append(
                 {

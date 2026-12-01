@@ -231,11 +231,17 @@ def fetch_sports_trades(
     sport_codes: set[str],
     min_trade_usd: float,
     since_ts: int | None = None,
+    prefetched_trades: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """Taker fills >= min_trade_usd on sports markets since since_ts (default: last hour), all pages."""
     since = since_ts if since_ts is not None else int(datetime.now(timezone.utc).timestamp()) - 3600
+    raw = (
+        [t for t in prefetched_trades if int(float(t.get("timestamp") or 0)) >= since]
+        if prefetched_trades is not None
+        else fetch_trades_since(client, min_trade_usd, since)
+    )
     out: list[dict[str, Any]] = []
-    for t in fetch_trades_since(client, min_trade_usd, since):
+    for t in raw:
         sp = sport_of(t.get("event_slug") or t.get("slug"), sport_codes)
         try:
             notional = float(t.get("price") or 0) * float(t.get("size") or 0)
@@ -251,6 +257,8 @@ def scan_sports_sharps(
     min_trade_usd: float | None = None,
     max_new_wallets: int | None = None,
     since_ts: int | None = None,
+    client: httpx.Client | None = None,
+    prefetched_trades: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """Grade the wallets behind recent sports fills and return trade rows tagged with their sport grade."""
     min_usd = settings.sharp_min_trade_usd if min_trade_usd is None else min_trade_usd
@@ -258,9 +266,11 @@ def scan_sports_sharps(
     rows: list[dict[str, Any]] = []
     fresh_fetches = 0
 
-    with httpx.Client(timeout=httpx.Timeout(20.0, connect=6.0)) as client:
+    own = client is None
+    client = client or httpx.Client(timeout=httpx.Timeout(20.0, connect=6.0))
+    try:
         sport_codes = fetch_sport_codes(client)
-        trades = fetch_sports_trades(client, sport_codes, min_usd, since_ts)
+        trades = fetch_sports_trades(client, sport_codes, min_usd, since_ts, prefetched_trades=prefetched_trades)
         grades_by_wallet: dict[str, dict[str, dict[str, Any]] | None] = {}
 
         for t in sorted(trades, key=lambda x: x["_notional"], reverse=True):
@@ -306,6 +316,9 @@ def scan_sports_sharps(
                     "trade_ts": int(t.get("timestamp") or 0),
                 }
             )
+    finally:
+        if own:
+            client.close()
 
     logger.debug("Sharp scan: %d trades, %d fresh wallet grades", len(trades), fresh_fetches)
     return rows

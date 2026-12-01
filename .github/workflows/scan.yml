@@ -17,6 +17,7 @@ on:
           - auto
           - all
           - stocks-only
+          - noise-desk-only
           - polymarket-only
           - kalshi-only
           - cross-only
@@ -92,6 +93,9 @@ jobs:
               ;;
             stocks-only)
               whale scan --stocks-only $DRY_FLAG
+              ;;
+            noise-desk-only)
+              whale scan --noise-desk-only $DRY_FLAG
               ;;
             polymarket-only)
               whale scan --polymarket-only $DRY_FLAG

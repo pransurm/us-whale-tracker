@@ -228,6 +228,33 @@ def get_paper() -> dict:
     return paper_summary(db)
 
 
+@app.get("/api/noise-desk")
+def get_noise_desk() -> dict:
+    """Noise Desk MES snapshots, live/mock paper trades, and historical/OOS backtest runs."""
+    import json as _json
+
+    db.init_schema()
+    with db.connect() as conn:
+        snapshots = [
+            dict(r)
+            for r in conn.execute("SELECT * FROM noise_desk_snapshots ORDER BY variant ASC").fetchall()
+        ]
+        trades = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT * FROM noise_desk_trades ORDER BY entry_ts DESC LIMIT 80"
+            ).fetchall()
+        ]
+        backtests = []
+        for r in conn.execute(
+            "SELECT * FROM noise_desk_backtest_runs ORDER BY created_at DESC, id DESC LIMIT 20"
+        ).fetchall():
+            d = dict(r)
+            d["summary"] = _json.loads(d["summary"]) if d.get("summary") else {}
+            backtests.append(d)
+    return {"snapshots": snapshots, "trades": trades, "backtests": backtests}
+
+
 @app.get("/", response_class=HTMLResponse)
 def index() -> str:
     return DASHBOARD_HTML

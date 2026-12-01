@@ -77,6 +77,17 @@ def format_cross_arb_html(row: dict[str, Any]) -> str:
     )
 
 
+def format_noise_desk_html(evt: dict[str, Any]) -> str:
+    p = evt.get("panel") or {}
+    return (
+        f"<b>NOISE DESK [{html.escape(str(evt.get('kind') or 'EVENT'))}]</b>\n"
+        f"{html.escape(str(evt.get('line') or ''))}\n"
+        f"Panel: {html.escape(str(p.get('time_ny') or evt.get('time_ny') or ''))} ET | "
+        f"Status: {html.escape(str(p.get('status') or ''))}\n"
+        f"Band: {p.get('lower')}–{p.get('upper')} | VWAP: {p.get('vwap')} | Next: {html.escape(str(p.get('next_check') or '-'))}"
+    )
+
+
 def send_telegram_message(html_text: str) -> bool:
     if not (settings.telegram_bot_token and settings.telegram_chat_id):
         return False

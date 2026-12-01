@@ -353,7 +353,93 @@ CREATE TABLE IF NOT EXISTS strategy_backtest_runs (
     created_at TEXT DEFAULT (datetime('now'))
 );
 
+CREATE TABLE IF NOT EXISTS market_bars_5m (
+    symbol TEXT NOT NULL,
+    ts_ms INTEGER NOT NULL,
+    open REAL NOT NULL,
+    high REAL NOT NULL,
+    low REAL NOT NULL,
+    close REAL NOT NULL,
+    volume REAL NOT NULL DEFAULT 0,
+    sanitized INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (symbol, ts_ms)
+);
+
+CREATE TABLE IF NOT EXISTS noise_desk_trades (
+    variant TEXT NOT NULL,
+    trade_key TEXT NOT NULL,
+    symbol TEXT NOT NULL,
+    trade_date TEXT NOT NULL,
+    side TEXT NOT NULL,
+    is_override INTEGER NOT NULL DEFAULT 0,
+    entry_ts INTEGER NOT NULL,
+    entry_price REAL NOT NULL,
+    stop_price REAL NOT NULL,
+    target_price REAL NOT NULL,
+    risk_pts REAL NOT NULL,
+    fee_pct REAL NOT NULL,
+    be_armed INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'OPEN',
+    exit_ts INTEGER,
+    exit_price REAL,
+    exit_reason TEXT,
+    r_net REAL,
+    pnl_usd REAL,
+    news_day INTEGER NOT NULL DEFAULT 0,
+    detail TEXT,
+    updated_at TEXT DEFAULT (datetime('now')),
+    PRIMARY KEY (variant, trade_key)
+);
+
+CREATE TABLE IF NOT EXISTS noise_desk_snapshots (
+    variant TEXT PRIMARY KEY,
+    symbol TEXT NOT NULL,
+    time_ny TEXT NOT NULL,
+    bias TEXT NOT NULL,
+    or_high REAL,
+    or_low REAL,
+    sigma_pct REAL,
+    upper REAL,
+    lower REAL,
+    vwap REAL,
+    price REAL,
+    next_check TEXT,
+    news_day INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL,
+    ticket TEXT,
+    risk_fees TEXT,
+    open_r TEXT,
+    challenge TEXT,
+    alert_line TEXT,
+    updated_at TEXT DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS noise_desk_backtest_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    variant TEXT NOT NULL,
+    dataset TEXT NOT NULL,
+    start_date TEXT NOT NULL,
+    end_date TEXT NOT NULL,
+    days INTEGER NOT NULL,
+    trades INTEGER NOT NULL,
+    win_rate REAL,
+    net_r REAL NOT NULL,
+    avg_r REAL,
+    profit_factor REAL,
+    max_dd_r REAL NOT NULL,
+    pnl_usd REAL NOT NULL,
+    max_dd_usd REAL NOT NULL,
+    target_10r_hits INTEGER NOT NULL DEFAULT 0,
+    challenge_starts INTEGER NOT NULL DEFAULT 0,
+    challenge_zero_doubles INTEGER NOT NULL DEFAULT 0,
+    challenge_one_plus INTEGER NOT NULL DEFAULT 0,
+    summary TEXT NOT NULL,
+    created_at TEXT DEFAULT (datetime('now'))
+);
+
 CREATE INDEX IF NOT EXISTS idx_strategy_signals_result ON strategy_signals(result);
+CREATE INDEX IF NOT EXISTS idx_bars_5m_sym_ts ON market_bars_5m(symbol, ts_ms);
+CREATE INDEX IF NOT EXISTS idx_noise_trades_status ON noise_desk_trades(variant, status);
 
 CREATE INDEX IF NOT EXISTS idx_insider_ticker_date ON insider_trades(ticker, filing_date);
 CREATE INDEX IF NOT EXISTS idx_congress_ticker_date ON congress_trades(ticker, disclosure_date);

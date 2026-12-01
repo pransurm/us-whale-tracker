@@ -137,13 +137,21 @@ def scan_insider_timing(
     min_usd: float = LATE_MIN_USD,
     window_min: float = LATE_WINDOW_MIN,
     max_new_wallets: int = 3,
+    client: httpx.Client | None = None,
+    prefetched_trades: list[dict[str, Any]] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Return (paper signals, stats) for late-large bets since ``since_ts`` (default: last hour)."""
     since = since_ts if since_ts is not None else int(datetime.now(timezone.utc).timestamp()) - 3600
     signals: list[dict[str, Any]] = []
     stats: dict[str, Any] = {"trades": 0, "late_large": 0, "wallets_graded": 0, "low_p": 0, "max_ts": None}
-    with httpx.Client(timeout=httpx.Timeout(20.0, connect=6.0)) as client:
-        trades = fetch_trades_since(client, min_usd, since)
+    own = client is None
+    client = client or httpx.Client(timeout=httpx.Timeout(20.0, connect=6.0))
+    try:
+        trades = (
+            [t for t in prefetched_trades if trade_ts(t) >= since]
+            if prefetched_trades is not None
+            else fetch_trades_since(client, min_usd, since)
+        )
         stats["trades"] = len(trades)
         stats["max_ts"] = max((trade_ts(t) for t in trades), default=None)
         cids = sorted({str(t.get("condition_id")) for t in trades if t.get("condition_id")})
@@ -188,4 +196,7 @@ def scan_insider_timing(
             with db.connect() as conn:
                 conn.execute("UPDATE wallet_timing SET late_large_bets = late_large_bets + 1 WHERE wallet = ?", (wallet,))
         stats["wallets_graded"] = fresh
+    finally:
+        if own:
+            client.close()
     return signals, stats

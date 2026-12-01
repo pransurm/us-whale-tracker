@@ -52,12 +52,26 @@ def _extract_token_ids(market: dict[str, Any]) -> list[str]:
     return []
 
 
+def market_fee_coeff(market: dict[str, Any], default: float = 0.05) -> float:
+    """Taker fee coefficient from Gamma's per-market ``feeSchedule`` (falls back to ``default``)."""
+    if market.get("feesEnabled") is False:
+        return 0.0
+    try:
+        return float((market.get("feeSchedule") or {})["rate"])
+    except (KeyError, TypeError, ValueError):
+        return default
+
+
 def _infer_fee_coeff(event: dict[str, Any]) -> float:
     tags = [str(t.get("slug", "")).lower() for t in event.get("tags", []) if isinstance(t, dict)]
-    for slug in tags:
-        for cat, coeff in CATEGORY_FEE_COEFF.items():
-            if cat in slug:
-                return coeff
+    slug = str(event.get("slug") or "").lower()
+    if any(k in slug or any(k in t for t in tags) for k in ("5m", "15m", "updown")):
+        return 0.05
+    # Check longest category keys first so "geopolitics" (0.00) beats "politics" (0.05).
+    ordered = sorted(CATEGORY_FEE_COEFF.items(), key=lambda kv: len(kv[0]), reverse=True)
+    for cat, coeff in ordered:
+        if any(cat in t for t in tags):
+            return coeff
     return 0.05
 
 
@@ -127,13 +141,14 @@ def scan_polymarket_arbitrage(
 
             # 1. Binary YES + NO arb
             for m in markets:
+                m_coeff = market_fee_coeff(m, default=coeff)
                 tids = _extract_token_ids(m)
                 if len(tids) < 2 or tids[0] not in best_asks or tids[1] not in best_asks:
                     continue
                 yes_p, yes_sz = best_asks[tids[0]]
                 no_p, no_sz = best_asks[tids[1]]
                 gross_cost = yes_p + no_p
-                fee_cost = taker_fee_per_share(yes_p, coeff) + taker_fee_per_share(no_p, coeff)
+                fee_cost = taker_fee_per_share(yes_p, m_coeff) + taker_fee_per_share(no_p, m_coeff)
                 net_cost = gross_cost + fee_cost
                 gross_edge = (1.0 - gross_cost) * 100
                 net_edge = (1.0 - net_cost) * 100
@@ -267,14 +282,25 @@ def fetch_trades_since(
     return out
 
 
-def scan_polymarket_whales(min_trade_usd: float = 10_000.0, since_ts: int | None = None) -> list[dict[str, Any]]:
+def scan_polymarket_whales(
+    min_trade_usd: float = 10_000.0,
+    since_ts: int | None = None,
+    client: httpx.Client | None = None,
+    prefetched_trades: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
     """Poll Polymarket Data API v2 global trades feed and profile large taker fills."""
     whales: list[dict[str, Any]] = []
     wallet_cache: dict[str, dict[str, Any]] = {}
 
-    with httpx.Client(timeout=httpx.Timeout(20.0, connect=6.0)) as client:
+    own = client is None
+    client = client or httpx.Client(timeout=httpx.Timeout(20.0, connect=6.0))
+    try:
         since = since_ts if since_ts is not None else int(time.time()) - 3600
-        trades = fetch_trades_since(client, min_trade_usd, since)
+        trades = (
+            [t for t in prefetched_trades if trade_ts(t) >= since]
+            if prefetched_trades is not None
+            else fetch_trades_since(client, min_trade_usd, since)
+        )
 
         for t in trades:
             price = float(t.get("price") or 0)
@@ -305,5 +331,8 @@ def scan_polymarket_whales(min_trade_usd: float = 10_000.0, since_ts: int | None
                     "trade_ts": str(t.get("timestamp") or ""),
                 }
             )
+    finally:
+        if own:
+            client.close()
 
     return sorted(whales, key=lambda x: x["notional_usd"], reverse=True)

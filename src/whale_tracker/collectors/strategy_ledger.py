@@ -13,7 +13,7 @@ from typing import Any
 
 import httpx
 
-from whale_tracker.collectors.polymarket import _parse_json_list, taker_fee_per_share
+from whale_tracker.collectors.polymarket import _parse_json_list, market_fee_coeff, taker_fee_per_share
 from whale_tracker.collectors.sharp_record import fetch_markets_by_condition
 from whale_tracker.db import Database
 
@@ -24,16 +24,6 @@ COLS = (
     "strategy", "family", "signal_key", "condition_id", "token_id", "market", "pick", "entry",
     "fee_coeff", "opened_ts", "end_ts", "model_prob", "detail",
 )
-
-
-def market_fee_coeff(market: dict[str, Any], default: float = 0.05) -> float:
-    """Taker fee coefficient from Gamma's per-market ``feeSchedule`` (falls back to the 0.05 default)."""
-    if market.get("feesEnabled") is False:
-        return 0.0
-    try:
-        return float((market.get("feeSchedule") or {})["rate"])
-    except (KeyError, TypeError, ValueError):
-        return default
 
 
 def taker_pnl(entry: float, payout: float, fee_coeff: float, stake: float = STAKE_USD) -> float:

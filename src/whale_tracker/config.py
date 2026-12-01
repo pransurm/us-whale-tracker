@@ -15,6 +15,8 @@ class Settings(BaseSettings):
     universe_path: Path = Path("./data/universe.txt")
     cross_pairs_path: Path = Path("./data/cross_pairs.json")
     l2_cache_dir: Path = Path("./data/l2_cache")
+    es_seed_path: Path = Path("./data/es_5m_seed.json.gz")
+    news_days_path: Path = Path("./data/news_days.json")
 
     alert_score_threshold: int = 50
     max_stage2_tickers: int = 40
@@ -47,6 +49,13 @@ class Settings(BaseSettings):
     weather_min_depth_usd: float = 25.0
     weather_alerts: bool = False
     weather_alert_min_edge: float = 0.10
+
+    # Noise Desk (MES1! 5m Opening Range x 14-day Noise Area)
+    noise_desk_symbol: str = "MES=F"
+    noise_desk_vm: float = 1.0
+    noise_desk_lookback: int = 14
+    noise_desk_use_override: bool = True
+    noise_desk_alerts: bool = True
 
 
 settings = Settings()

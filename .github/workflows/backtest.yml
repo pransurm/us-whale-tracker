@@ -64,10 +64,19 @@ jobs:
         run: whale backtest-sniper --days "${{ inputs.sniper_days || '14' }}" --max-markets "${{ inputs.sniper_markets || '800' }}" 2>&1 | tee sniper.txt
         continue-on-error: true
 
+      - name: Backtest Noise Desk (10y ES + live yfinance MES=F)
+        env:
+          COLUMNS: "160"
+        run: |
+          whale backtest-noise-desk 2>&1 | tee noise_desk.txt
+          whale backtest-noise-desk --days 60 --no-seed 2>&1 | tee -a noise_desk.txt
+        continue-on-error: true
+
       - name: Write job summary
         if: always()
         run: |
           {
+            echo "## Noise Desk (MES) backtest"; echo '```'; cat noise_desk.txt 2>/dev/null || echo "not run"; echo '```'
             echo "## BTC 5m backtest"; echo '```'; cat btc5m.txt 2>/dev/null || echo "not run"; echo '```'
             echo "## Resolution sniper backtest"; echo '```'; cat sniper.txt 2>/dev/null || echo "not run"; echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
@@ -78,6 +87,7 @@ jobs:
         with:
           name: backtest-results
           path: |
+            noise_desk.txt
             btc5m.txt
             sniper.txt
             data/tracker.db

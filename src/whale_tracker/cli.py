@@ -14,6 +14,7 @@ from whale_tracker.alerts.telegram import (
     format_alert_html,
     format_cross_arb_html,
     format_kalshi_whale_html,
+    format_noise_desk_html,
     format_pm_arb_html,
     format_pm_whale_html,
     format_sharp_consensus_html,
@@ -25,9 +26,14 @@ from whale_tracker.collectors.cross_arb import discover_candidate_pairs, evaluat
 from whale_tracker.collectors.edgar_form4 import fetch_recent_insider_buys
 from whale_tracker.collectors.kalshi import KALSHI_BASE, fetch_kalshi_open_markets, scan_kalshi_whales
 from whale_tracker.collectors.market_uoa import scan_options_uoa, scan_volume_anomalies
+from whale_tracker.collectors.noise_desk import (
+    backtest_noise_desk,
+    scan_noise_desk,
+)
 from whale_tracker.collectors.polymarket import (
     DATA_V2_BASE,
     GAMMA_BASE,
+    fetch_trades_since,
     scan_polymarket_arbitrage,
     scan_polymarket_whales,
     trade_ts,
@@ -280,6 +286,7 @@ def _render_sports_extension_tables(db: Database, days: int = 7) -> None:
     _render_sharp_record_table(db)
     _render_weather_tables(db)
     _render_strategy_tables(db)
+    _render_noise_desk_tables(db)
     _render_paper(db, 10_000.0)
 
     since_ts = int((datetime.now(timezone.utc) - timedelta(days=days)).timestamp())
@@ -448,7 +455,11 @@ def _advance(db: Database, feed: str, timestamps: list[int]) -> None:
         db.set_watermark(feed, newest)
 
 
-def _run_polymarket_scan(db: Database) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+def _run_polymarket_scan(
+    db: Database,
+    client: httpx.Client | None = None,
+    prefetched_trades: list[dict[str, Any]] | None = None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     pm_arbs: list[dict[str, Any]] = []
     pm_whales: list[dict[str, Any]] = []
     try:
@@ -463,7 +474,12 @@ def _run_polymarket_scan(db: Database) -> tuple[list[dict[str, Any]], list[dict[
 
     try:
         since = _since(db, "pm_whales")
-        pm_whales = scan_polymarket_whales(min_trade_usd=settings.pm_min_whale_usd, since_ts=since)
+        kw: dict[str, Any] = {"min_trade_usd": settings.pm_min_whale_usd, "since_ts": since}
+        if client is not None and getattr(scan_polymarket_whales, "__module__", "") == "whale_tracker.collectors.polymarket":
+            kw["client"] = client
+            if prefetched_trades is not None:
+                kw["prefetched_trades"] = prefetched_trades
+        pm_whales = scan_polymarket_whales(**kw)
         _advance(db, "pm_whales", [trade_ts({"timestamp": w.get("trade_ts")}) for w in pm_whales])
         pm_w_cnt = db.insert_ignore("polymarket_whales", pm_whales)
         console.print(f"[cyan]Polymarket Whales:[/cyan] found {len(pm_whales)}, inserted {pm_w_cnt} new")
@@ -472,11 +488,18 @@ def _run_polymarket_scan(db: Database) -> tuple[list[dict[str, Any]], list[dict[
     return pm_arbs, pm_whales
 
 
-def _run_sharps_scan(db: Database) -> list[dict[str, Any]]:
+def _run_sharps_scan(
+    db: Database,
+    client: httpx.Client | None = None,
+    prefetched_trades: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
     """Grade wallets behind recent sports fills, store them, and return current sharp-consensus signals."""
     try:
         since = _since(db, "sports_sharps")
-        rows = scan_sports_sharps(db, since_ts=since)
+        if client is not None and getattr(scan_sports_sharps, "__module__", "") == "whale_tracker.collectors.sharp_wallets":
+            rows = scan_sports_sharps(db, since_ts=since, client=client, prefetched_trades=prefetched_trades)
+        else:
+            rows = scan_sports_sharps(db, since_ts=since)
         _advance(db, "sports_sharps", [r["trade_ts"] for r in rows])
         cnt = db.insert_ignore("sports_sharp_trades", rows)
         n_sharp = sum(1 for r in rows if r["grade"] == "SHARP")
@@ -592,7 +615,11 @@ def _render_weather_tables(db: Database) -> None:
             console.print(f"[bold]Weather {model} record:[/bold] nothing settled yet, {rec['pending']} pending")
 
 
-def _run_strategies_scan(db: Database) -> None:
+def _run_strategies_scan(
+    db: Database,
+    client: httpx.Client | None = None,
+    prefetched_trades: list[dict[str, Any]] | None = None,
+) -> None:
     """Resolution sniper, insider-timing and BTC 5m paper signals, then settle closed ones."""
     try:
         sigs, st = scan_sniper()
@@ -601,7 +628,11 @@ def _run_strategies_scan(db: Database) -> None:
     except Exception as exc:
         console.print(f"[red]Sniper scan failed:[/red] {exc}")
     try:
-        sigs, st = scan_insider_timing(db, since_ts=_since(db, "insider_late"))
+        since_ins = _since(db, "insider_late")
+        if client is not None and getattr(scan_insider_timing, "__module__", "") == "whale_tracker.collectors.insider_timing":
+            sigs, st = scan_insider_timing(db, since_ts=since_ins, client=client, prefetched_trades=prefetched_trades)
+        else:
+            sigs, st = scan_insider_timing(db, since_ts=since_ins)
         if st.get("max_ts"):
             _advance(db, "insider_late", [st["max_ts"]])
         new = record_strategy_signals(db, sigs)
@@ -695,6 +726,59 @@ def _run_cross_scan(db: Database, discover_pairs: bool) -> list[dict[str, Any]]:
     return cross_arbs
 
 
+def _run_noise_desk_scan(db: Database) -> list[dict[str, Any]]:
+    try:
+        alerts, st = scan_noise_desk(db)
+        console.print(
+            f"[cyan]Noise Desk (MES):[/cyan] fetched {st['fetched']} bars "
+            f"(sanitized {st['sanitized']}), synced {st['trades_synced']} trades ({st['dataset']})"
+        )
+        base_snap = (st.get("snapshots") or {}).get("base")
+        if base_snap:
+            console.print(
+                f"  [dim]{base_snap['time_ny']} ET | {base_snap['bias']} | "
+                f"band {base_snap['lower']}–{base_snap['upper']} | px {base_snap['price']} | "
+                f"{base_snap['status']}[/dim]"
+            )
+        return alerts
+    except Exception as exc:
+        console.print(f"[red]Noise Desk scan failed:[/red] {exc}")
+        return []
+
+
+def _render_noise_desk_tables(db: Database) -> None:
+    with db.connect() as conn:
+        snaps = conn.execute("SELECT * FROM noise_desk_snapshots ORDER BY variant ASC").fetchall()
+        runs = conn.execute(
+            "SELECT * FROM noise_desk_backtest_runs ORDER BY created_at DESC, id DESC LIMIT 12"
+        ).fetchall()
+    if snaps:
+        t = Table(title="Noise Desk Live Panel (MES=F, SPY-sanitized)")
+        for col in ("Variant", "Time NY", "Bias", "Band", "VWAP", "Price", "Status", "Open R", "Challenge"):
+            t.add_column(col, justify="right" if col in ("Band", "VWAP", "Price", "Open R") else "left")
+        for s in snaps:
+            band = f"{s['lower']:.2f}–{s['upper']:.2f}" if s["lower"] is not None and s["upper"] is not None else "-"
+            t.add_row(
+                s["variant"], s["time_ny"], s["bias"], band,
+                f"{s['vwap']:.2f}" if s["vwap"] is not None else "-",
+                f"{s['price']:.2f}" if s["price"] is not None else "-",
+                s["status"], s["open_r"] or "-", s["challenge"] or "-",
+            )
+        console.print(t)
+    if runs:
+        b = Table(title="Noise Desk Backtests (1 MES, 1 tick slippage/side + $1.24 fees)")
+        for col in ("Variant", "Dataset", "Window", "Trades", "Win %", "Net R", "PF", "Max DD", "1 MES P&L"):
+            b.add_column(col, justify="left" if col in ("Variant", "Dataset", "Window") else "right")
+        for r in runs:
+            b.add_row(
+                r["variant"], r["dataset"], f"{r['start_date']}..{r['end_date']}", str(r["trades"]),
+                "-" if r["win_rate"] is None else f"{r['win_rate']:.1f}%",
+                f"{r['net_r']:+.2f}R", "-" if r["profit_factor"] is None else f"{r['profit_factor']:.2f}",
+                f"{r['max_dd_r']:.1f}R", f"${r['pnl_usd']:+,.2f}",
+            )
+        console.print(b)
+
+
 def _dispatch_all_alerts(
     db: Database,
     run_stocks: bool,
@@ -705,8 +789,20 @@ def _dispatch_all_alerts(
     dry_run: bool,
     sharp_signals: list[dict[str, Any]] | None = None,
     weather_signals: list[dict[str, Any]] | None = None,
+    noise_desk_alerts: list[dict[str, Any]] | None = None,
 ) -> None:
     today_iso = date.today().isoformat()
+    if settings.noise_desk_alerts:
+        for nd in noise_desk_alerts or []:
+            _dispatch_alert(
+                db,
+                alert_key=f"NOISE_DESK:{nd['variant']}:{nd['kind']}:{nd['time_ny']}:{nd['side']}",
+                ticker=settings.noise_desk_symbol,
+                score=100,
+                summary=nd["line"],
+                html_text=format_noise_desk_html(nd),
+                dry_run=dry_run,
+            )
     if settings.weather_alerts:
         for ws in weather_signals or []:
             if ws["net_edge"] < settings.weather_alert_min_edge:
@@ -805,6 +901,9 @@ def scan(
     strategies_only: bool = typer.Option(
         False, "--strategies-only", help="Run only the sniper, insider-timing and BTC 5m paper strategies."
     ),
+    noise_desk_only: bool = typer.Option(
+        False, "--noise-desk-only", help="Run only the Noise Desk MES 5m scanner & paper ledger."
+    ),
     discover_pairs: bool = typer.Option(False, "--discover-pairs", help="Fuzzy-discover candidate Poly x Kalshi pairs."),
     skip_edgar: bool = typer.Option(False, "--skip-edgar", help="Skip SEC EDGAR Form 4 scan."),
     skip_congress: bool = typer.Option(False, "--skip-congress", help="Skip Bargo Congress scan."),
@@ -815,9 +914,13 @@ def scan(
     db = _get_db()
     db.init_schema()
 
-    any_only = stocks_only or polymarket_only or kalshi_only or cross_only or sharps_only or weather_only or strategies_only
+    any_only = (
+        stocks_only or polymarket_only or kalshi_only or cross_only
+        or sharps_only or weather_only or strategies_only or noise_desk_only
+    )
     run_strategies = strategies_only or polymarket_only or not any_only
     run_stocks = stocks_only or not any_only
+    run_noise_desk = noise_desk_only or stocks_only or not any_only
     run_poly = polymarket_only or not any_only
     run_sharps = sharps_only or polymarket_only or not any_only
     run_weather = weather_only or polymarket_only or not any_only
@@ -827,11 +930,31 @@ def scan(
     if run_stocks:
         _run_stocks_scan(db, skip_edgar=skip_edgar, skip_congress=skip_congress, skip_options=skip_options)
 
-    pm_arbs, pm_whales = _run_polymarket_scan(db) if run_poly else ([], [])
-    sharp_signals = _run_sharps_scan(db) if run_sharps else []
-    weather_signals = _run_weather_scan(db) if run_weather else []
-    if run_strategies:
-        _run_strategies_scan(db)
+    noise_desk_alerts = _run_noise_desk_scan(db) if run_noise_desk else []
+    shared_trades: list[dict[str, Any]] | None = None
+    with httpx.Client(timeout=httpx.Timeout(20.0, connect=6.0)) as shared_client:
+        # When sports_sharps runs alongside pm_whales or insider_timing, fetch the $500+ trade window once.
+        if (
+            run_sharps
+            and (run_poly or run_strategies)
+            and getattr(scan_sports_sharps, "__module__", "") == "whale_tracker.collectors.sharp_wallets"
+        ):
+            try:
+                since_vals = [_since(db, "sports_sharps")]
+                if run_poly:
+                    since_vals.append(_since(db, "pm_whales"))
+                if run_strategies:
+                    since_vals.append(_since(db, "insider_late"))
+                shared_trades = fetch_trades_since(shared_client, settings.sharp_min_trade_usd, min(since_vals))
+            except Exception as exc:
+                logger.debug("Shared Polymarket trade prefetch failed, falling back per collector: %s", exc)
+                shared_trades = None
+
+        pm_arbs, pm_whales = _run_polymarket_scan(db, client=shared_client, prefetched_trades=shared_trades) if run_poly else ([], [])
+        sharp_signals = _run_sharps_scan(db, client=shared_client, prefetched_trades=shared_trades) if run_sharps else []
+        weather_signals = _run_weather_scan(db) if run_weather else []
+        if run_strategies:
+            _run_strategies_scan(db, client=shared_client, prefetched_trades=shared_trades)
     k_whales = _run_kalshi_scan(db) if run_kalshi else []
     cross_arbs = _run_cross_scan(db, discover_pairs=discover_pairs) if run_cross else []
 
@@ -839,6 +962,7 @@ def scan(
     _dispatch_all_alerts(
         db, run_stocks, pm_arbs, pm_whales, k_whales, cross_arbs, dry_run=dry_run,
         sharp_signals=sharp_signals, weather_signals=weather_signals,
+        noise_desk_alerts=noise_desk_alerts,
     )
 
 
@@ -862,19 +986,21 @@ def backtest_sports(
         grid_search=grid_search,
     )
 
-    with db.connect() as conn:
-        conn.executemany(
-            """
-            INSERT INTO sports_backtest_runs (
-                sport, markets_scanned, trades_triggered, double_touch_rate,
-                entry_price, hedge_price, maker_pnl, taker_pnl
-            ) VALUES (
-                :sport, :markets_scanned, :trades_triggered, :double_touch_rate,
-                :entry_price, :hedge_price, :maker_pnl, :taker_pnl
+    valid_runs = [r for r in runs if r["markets_scanned"] > 0]
+    if valid_runs:
+        with db.connect() as conn:
+            conn.executemany(
+                """
+                INSERT INTO sports_backtest_runs (
+                    sport, markets_scanned, trades_triggered, double_touch_rate,
+                    entry_price, hedge_price, maker_pnl, taker_pnl
+                ) VALUES (
+                    :sport, :markets_scanned, :trades_triggered, :double_touch_rate,
+                    :entry_price, :hedge_price, :maker_pnl, :taker_pnl
+                )
+                """,
+                valid_runs,
             )
-            """,
-            runs,
-        )
 
     table = Table(title=f"Polymarket Sports Swing-Hedge Backtest ({sport.upper()})")
     table.add_column("Entry", justify="right")
@@ -1025,6 +1151,35 @@ def backtest_btc5m_cmd(
                                      "all, zero slippage": res["zero_slippage"]})
     console.print(_verdict(res["all"]))
     store_backtest_run(db, "btc5m", res["params"], res["all"])
+
+
+@app.command(name="backtest-noise-desk")
+def backtest_noise_desk_cmd(
+    days: int | None = typer.Option(None, "--days", help="Evaluate last N calendar days (default: full 10y + live)."),
+    variant: str = typer.Option("all", "--variant", help="Variant to run: base, agree, vm15, or all."),
+    no_seed: bool = typer.Option(False, "--no-seed", help="Only use live yfinance bars stored in SQLite."),
+    no_fetch: bool = typer.Option(False, "--no-fetch", help="Skip fetching latest MES=F + SPY bars from yfinance."),
+) -> None:
+    """Backtest Noise Desk (MES 5m ORB x 14-day Noise Area) on 10y ES + live sanitized yfinance MES=F."""
+    db = _get_db()
+    db.init_schema()
+    runs = backtest_noise_desk(db, days=days, variant=variant, use_seed=not no_seed, fetch=not no_fetch)
+    if not runs:
+        console.print("[red]No bars available to backtest.[/red]")
+        raise typer.Exit(1)
+    t = Table(title="Noise Desk Backtest (1 MES, 1 tick slippage/side + $1.24 fees)")
+    for col in ("Variant", "Dataset", "Window", "Days", "Trades", "Win %", "Net R", "Avg R", "PF", "Max DD", "1 MES P&L", "$10 1+ dbl"):
+        t.add_column(col, justify="left" if col in ("Variant", "Dataset", "Window") else "right")
+    for r in runs:
+        t.add_row(
+            r["variant"], r["dataset"], f"{r['start_date']}..{r['end_date']}", str(r["days"]), str(r["trades"]),
+            "-" if r["win_rate"] is None else f"{r['win_rate']:.1f}%", f"{r['net_r']:+.2f}R",
+            "-" if r["avg_r"] is None else f"{r['avg_r']:+.3f}R",
+            "-" if r["profit_factor"] is None else f"{r['profit_factor']:.2f}",
+            f"{r['max_dd_r']:.1f}R", f"${r['pnl_usd']:+,.2f}",
+            f"{r['challenge_one_plus']}/{r['challenge_starts']}",
+        )
+    console.print(t)
 
 
 @app.command(name="export-site")

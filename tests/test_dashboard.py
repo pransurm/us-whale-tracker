@@ -184,8 +184,15 @@ def test_dashboard_tabs_and_sports_api(tmp_path: Path, monkeypatch) -> None:
     for tab in (
         "Radar Overview", "US Stock Whales", "US Equity Feeds", "Polymarket Arbs", "Polymarket Whales",
         "Kalshi Whales", "Poly x Kalshi Arb", "Sports Backtest", "Sports Sharps", "Weather Edge",
+        "Noise Desk (MES)",
     ):
         assert tab in html
+    nd_resp = client.get("/api/noise-desk")
+    assert nd_resp.status_code == 200
+    nd_body = nd_resp.json()
+    assert "backtests" in nd_body
+    assert "trades" in nd_body
+    assert "snapshots" in nd_body
 
     resp = client.get("/api/sports")
     assert resp.status_code == 200

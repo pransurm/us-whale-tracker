@@ -219,6 +219,7 @@ DASHBOARD_HTML = r"""<!doctype html>
     <span class="group">US equities</span>
     <button class="key" role="tab" data-tab="stocks" aria-selected="false" onclick="showTab('stocks')">US Stock Whales <span class="n" id="cnt-stocks">0</span></button>
     <button class="key" role="tab" data-tab="feeds" aria-selected="false" onclick="showTab('feeds')">US Equity Feeds <span class="n" id="cnt-feeds">0</span></button>
+    <button class="key" role="tab" data-tab="noisedesk" aria-selected="false" onclick="showTab('noisedesk')">Noise Desk (MES) <span class="n" id="cnt-nd">0</span></button>
     <span class="group">Prediction markets</span>
     <button class="key" role="tab" data-tab="arbs" aria-selected="false" onclick="showTab('arbs')">Polymarket Arbs <span class="n" id="cnt-arbs">0</span></button>
     <button class="key" role="tab" data-tab="whales" aria-selected="false" onclick="showTab('whales')">Polymarket Whales <span class="n" id="cnt-whales">0</span></button>
@@ -235,6 +236,7 @@ DASHBOARD_HTML = r"""<!doctype html>
     <div id="paper" class="panel" role="tabpanel"></div>
     <div id="stocks" class="panel" role="tabpanel"></div>
     <div id="feeds" class="panel" role="tabpanel"></div>
+    <div id="noisedesk" class="panel" role="tabpanel"></div>
     <div id="arbs" class="panel" role="tabpanel"></div>
     <div id="whales" class="panel" role="tabpanel"></div>
     <div id="kalshi" class="panel" role="tabpanel"></div>
@@ -253,8 +255,9 @@ const state = {
   sports: { consensus: [], record: [], signals: [], sharp_fills: [], reversion_runs: [], grades: {} },
   weather: { signals: [], record: {}, ensemble_signals: [], ensemble_record: {} },
   strategies: { record: [], signals: [], backtests: [], timing_wallets: [] },
+  noiseDesk: { snapshots: [], trades: [], backtests: [] },
   paper: { bankroll: 10000, equity: 10000, cash: 10000, total: {}, families: [], strategies: [], curve: [], open_positions: [], recent_closed: [] },
-  feedFilter: 'All', paperFilter: 'All', arbFilter: 'All', whaleFilter: 'All', kalshiFilter: 'All',
+  feedFilter: 'All', paperFilter: 'All', ndFilter: 'base', arbFilter: 'All', whaleFilter: 'All', kalshiFilter: 'All',
   timer: null
 };
 
@@ -365,6 +368,7 @@ function renderSoundings() {
   set('cnt-kalshi', o.kalshi_whales.length);
   set('cnt-cross', o.cross_arbs.length + o.cross_candidates.length);
   set('cnt-paper', (state.paper.total || {}).open || 0);
+  set('cnt-nd', ((state.noiseDesk.trades || []).filter(t => t.variant === 'base')).length);
   set('cnt-weather', (state.weather.signals || []).filter(w => w.result === 'PENDING').length);
   set('cnt-sharps',(s.consensus || []).length + (s.sharp_fills || []).length);
   set('cnt-sports', (f.sports_backtests || []).length + (s.reversion_runs || []).length);
@@ -536,11 +540,11 @@ function renderPaper() {
   const p = noBtc ? state.paper.views.without_btc5m : state.paper, t = p.total || {};
   const head = [H('Strategy'), H('Signals', 1), H('Open', 1), H('Closed', 1), H('W-L', 1), H('Win rate', 1), H('Break-even', 1), H('P&amp;L', 1), H('ROI', 1), H('Max drawdown', 1)];
   const resTone = x => x === 'WIN' ? 'go' : x === 'LOSS' ? 'stop' : x === 'VOID' || x === 'NO_FILL' ? 'warn' : 'info';
-  const posRow = q => `<tr><td class="quiet">${esc(q.strategy)}</td><td class="wrap-text">${esc(q.market)}</td><td class="strong">${esc(q.pick)}</td><td class="num">${Number(q.entry).toFixed(3)}</td><td>${when(q.opened_ts)}</td><td>${mark(q.result, resTone(q.result))}</td><td class="num">${q.pnl == null ? '' : signed(q.pnl)}</td></tr>`;
+  const posRow = q => `<tr><td class="quiet">${esc(q.strategy)}</td><td class="wrap-text">${esc(q.market)}</td><td class="strong">${esc(q.pick)}</td><td class="num">${Number(q.entry) >= 2 ? Number(q.entry).toFixed(2) : Number(q.entry).toFixed(3)}</td><td>${when(q.opened_ts)}</td><td>${mark(q.result, resTone(q.result))}</td><td class="num">${q.pnl == null ? '' : signed(q.pnl)}${q.r_net == null ? '' : ` <span class="quiet">(${Number(q.r_net) >= 0 ? '+' : ''}${Number(q.r_net).toFixed(2)}R)</span>`}</td></tr>`;
   const posHead = [H('Strategy'), H('Market'), H('Pick'), H('Entry', 1), H('Opened'), H('Status'), H('P&amp;L', 1)];
   document.getElementById('paper').innerHTML =
     block('Paper account',
-      `Every strategy signal (sports sharps, both weather models, resolution sniper, insider timing, BTC 5m) is a $100 paper bet at the price you could have taken, settled after fees. Signals priced above 0.97 or below 0.03 count as no fill. Starting bankroll ${usd(p.bankroll)}; equity ${usd(p.equity, 2)}, cash ${usd(p.cash, 2)}, ${t.open || 0} open. A strategy has an edge only if its win rate stays above break-even over many closed bets.`,
+      `Polymarket signals are $100 binary bets (0.03–0.97 fills); Noise Desk MES trades are 1-contract futures paper trades (with 1-tick slippage/side + $1.24 fees). Starting bankroll ${usd(p.bankroll)}; equity ${usd(p.equity, 2)}, cash ${usd(p.cash, 2)}, ${t.open || 0} open.`,
       chips('paperFilter', ['All', 'Without BTC 5m'], 'renderPaper') +
       equityCurve(p.curve || [], p.bankroll) +
       table(head, [...strategyRows(p.families || [], true), ...strategyRows(p.strategies || [], false)],
@@ -635,15 +639,49 @@ function renderSports() {
         'No swing-hedge runs yet. Run <code>whale backtest-sports --sport nba --max-markets 25</code>.'));
 }
 
+function renderNoiseDesk() {
+  const nd = state.noiseDesk || { snapshots: [], trades: [], backtests: [] };
+  const snapRows = (nd.snapshots || []).map(s => `<tr class="${/SIGNAL|BREAKEVEN|NOISE EXIT|CLOSED/.test(s.status) ? 'hot' : ''}">
+    <td class="strong">${esc(s.variant)}</td><td>${esc(s.time_ny)}</td><td>${mark(s.bias, s.bias === 'LONG' ? 'go' : s.bias === 'SHORT' ? 'stop' : 'info')}</td>
+    <td class="num">${s.lower == null ? '-' : Number(s.lower).toFixed(2)} – ${s.upper == null ? '-' : Number(s.upper).toFixed(2)}</td>
+    <td class="num">${s.vwap == null ? '-' : Number(s.vwap).toFixed(2)}</td><td class="num strong">${s.price == null ? '-' : Number(s.price).toFixed(2)}</td>
+    <td class="strong">${esc(s.status)}</td><td class="quiet">${esc(s.ticket)}</td><td class="num">${esc(s.open_r)}</td><td class="quiet">${esc(s.challenge)}</td></tr>`);
+  const btRows = (nd.backtests || []).filter(matchRow).map(r => `<tr>
+    <td class="strong">${esc(r.variant)}</td><td class="wrap-text">${esc(r.dataset)}</td><td class="nowrap">${esc(r.start_date)} → ${esc(r.end_date)}</td>
+    <td class="num">${r.days}</td><td class="num">${r.trades}</td><td class="num">${r.win_rate == null ? '-' : pct(r.win_rate, 1)}</td>
+    <td class="num">${signed(r.net_r, 2, '')}R</td><td class="num">${r.profit_factor == null ? '-' : Number(r.profit_factor).toFixed(2)}</td>
+    <td class="num">${Number(r.max_dd_r).toFixed(1)}R</td><td class="num">${signed(r.pnl_usd)}</td>
+    <td class="num">${r.challenge_one_plus}/${r.challenge_starts}</td><td class="quiet nowrap">${esc(r.created_at)}</td></tr>`);
+  const mode = state.ndFilter;
+  const trRows = (nd.trades || []).filter(t => (mode === 'all' || t.variant === mode) && matchRow(t)).map(t => `<tr class="${t.status === 'OPEN' ? 'hot' : ''}">
+    <td class="quiet">${esc(t.variant)}</td><td>${esc(t.trade_date)}</td><td>${mark(t.side, t.side === 'LONG' ? 'go' : 'stop')}${t.is_override ? ' <span class="quiet">OV</span>' : ''}</td>
+    <td class="num">${Number(t.entry_price).toFixed(2)}</td><td class="num">${Number(t.stop_price).toFixed(2)}</td><td class="num">${t.exit_price == null ? '-' : Number(t.exit_price).toFixed(2)}</td>
+    <td>${esc(t.exit_reason || t.status)}</td><td class="num">${t.r_net == null ? '-' : signed(t.r_net, 2, '') + 'R'}</td>
+    <td class="num">${t.pnl_usd == null ? '-' : signed(t.pnl_usd)}</td></tr>`);
+  document.getElementById('noisedesk').innerHTML =
+    block('Live Noise Desk panel (yfinance MES=F, SPY-sanitized)',
+      'Tracks the 14-session Noise Area x 9:30 Opening Range on MES=F (~10m delayed free Yahoo feed, cross-checked against SPY to filter single-bar tick spikes).',
+      table([H('Variant'), H('Time NY'), H('Bias'), H('Band', 1), H('VWAP', 1), H('Price', 1), H('Status'), H('Ticket'), H('Open R', 1), H('$10 Challenge')], snapRows,
+        'No live snapshot yet. Run <code>whale scan --noise-desk-only --dry-run</code>.')) +
+    block('Noise Desk backtests (10y ES seed &amp; live yfinance)',
+      'Full bar-by-bar simulation of 1 MES ($5/pt, 1 tick slippage/side + $1.24 fees).',
+      table([H('Variant'), H('Dataset'), H('Window'), H('Days', 1), H('Trades', 1), H('Win %', 1), H('Net R', 1), H('PF', 1), H('Max DD', 1), H('1 MES P&amp;L', 1), H('$10 1+ dbl', 1), H('Run')], btRows,
+        'No backtests yet. Run <code>whale backtest-noise-desk</code>.')) +
+    block('Mock paper trades', '',
+      chips('ndFilter', ['base', 'agree', 'vm15', 'all'], 'renderNoiseDesk') +
+      table([H('Variant'), H('Date'), H('Side'), H('Entry', 1), H('Stop', 1), H('Exit', 1), H('Outcome'), H('R', 1), H('P&amp;L', 1)], trRows,
+        'No Noise Desk mock trades stored yet.'));
+}
+
 function renderAll() {
-  renderSoundings(); renderOverview(); renderStocks(); renderFeeds(); renderArbs();
+  renderSoundings(); renderOverview(); renderStocks(); renderFeeds(); renderNoiseDesk(); renderArbs();
   renderWhales(); renderKalshi(); renderCross(); renderWeather(); renderSharps(); renderSports(); renderPaper();
 }
 
 async function loadData() {
   const status = document.getElementById('lastUpdated');
   try {
-    const [ov, fd, sp, wx, pp, stg] = await Promise.all(['/api/overview', '/api/feeds', '/api/sports', '/api/weather', '/api/paper', '/api/strategies'].map(u => fetch(u)));
+    const [ov, fd, sp, wx, pp, stg, nd] = await Promise.all(['/api/overview', '/api/feeds', '/api/sports', '/api/weather', '/api/paper', '/api/strategies', '/api/noise-desk'].map(u => fetch(u)));
     if (!ov.ok || !fd.ok) throw new Error('API returned ' + (ov.ok ? fd.status : ov.status));
     state.overview = await ov.json();
     state.feeds = await fd.json();
@@ -651,6 +689,7 @@ async function loadData() {
     if (wx.ok) state.weather = await wx.json();
     if (pp.ok) state.paper = await pp.json();
     if (stg.ok) state.strategies = await stg.json();
+    if (nd.ok) state.noiseDesk = await nd.json();
     status.textContent = 'Updated ' + new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
     renderAll();
   } catch (err) {

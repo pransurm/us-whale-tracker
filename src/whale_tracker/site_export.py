@@ -27,6 +27,7 @@ ENDPOINTS = {
     "weather": dashboard.get_weather,
     "paper": dashboard.get_paper,
     "strategies": dashboard.get_strategies,
+    "noise-desk": dashboard.get_noise_desk,
 }
 LIVE_FETCH = ".map(u => fetch(u))"
 STATIC_FETCH = ".map(u => fetch('.' + u + '.json', { cache: 'no-store' }))"

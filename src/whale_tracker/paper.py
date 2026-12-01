@@ -53,6 +53,7 @@ def paper_positions(db: Database) -> list[dict[str, Any]]:
         for r in conn.execute("SELECT * FROM sharp_signal_outcomes"):
             entry = r["signal_price"] or r["sharp_avg_price"]
             out.append({
+                "kind": "binary",
                 "strategy": f"sharps:{r['sport']}",
                 "family": "sharps",
                 "market": r["title"],
@@ -67,6 +68,7 @@ def paper_positions(db: Database) -> list[dict[str, Any]]:
         for table, model in (("weather_signals", "normal"), ("weather_ensemble_signals", "ensemble")):
             for r in conn.execute(f"SELECT * FROM {table}"):
                 out.append({
+                    "kind": "binary",
                     "strategy": f"weather-{model}:{weather_bucket_kind(r['bucket'])}:{r['side'].lower()}",
                     "family": f"weather-{model}",
                     "market": f"{r['city']} {r['metric']} {r['target_date']}: {r['bucket']}",
@@ -80,6 +82,7 @@ def paper_positions(db: Database) -> list[dict[str, Any]]:
                 })
         for r in conn.execute("SELECT * FROM strategy_signals"):
             out.append({
+                "kind": "binary",
                 "strategy": r["strategy"],
                 "family": r["family"],
                 "market": r["market"],
@@ -91,8 +94,27 @@ def paper_positions(db: Database) -> list[dict[str, Any]]:
                 "result": r["result"],
                 "pnl": r["pnl_per_100"],
             })
+        for r in conn.execute("SELECT * FROM noise_desk_trades WHERE variant = 'base'"):
+            st = str(r["status"] or "OPEN")
+            pnl = r["pnl_usd"]
+            res = "PENDING" if st == "OPEN" else ("WIN" if (pnl or 0) > 0 else "LOSS")
+            mode = "override" if r["is_override"] else "agree"
+            out.append({
+                "kind": "futures",
+                "strategy": f"noise-desk:{mode}",
+                "family": "noise-desk",
+                "market": f"{r['symbol']} {r['trade_date']} ({r['exit_reason'] or 'LIVE'})",
+                "pick": r["side"],
+                "entry": round(float(r["entry_price"]), 2),
+                "stake": round(float(r["risk_pts"]) * 5.0, 2),
+                "r_net": r["r_net"],
+                "opened_ts": int(r["entry_ts"]),
+                "closed_ts": int(r["exit_ts"]) if r["exit_ts"] is not None else None,
+                "result": res,
+                "pnl": pnl,
+            })
     for p in out:
-        if not (MIN_ENTRY <= p["entry"] <= MAX_ENTRY):
+        if p.get("kind", "binary") == "binary" and not (MIN_ENTRY <= p["entry"] <= MAX_ENTRY):
             p["result"], p["pnl"] = "NO_FILL", None
     return sorted(out, key=lambda p: (p["opened_ts"], p["market"]))
 
@@ -111,6 +133,9 @@ def _stats(label: str, positions: list[dict[str, Any]]) -> dict[str, Any]:
         peak = max(peak, run)
         max_dd = max(max_dd, peak - run)
     decided = wins + losses
+    binary_closed = [p for p in closed if p.get("kind", "binary") == "binary"]
+    all_binary = bool(closed) and len(binary_closed) == len(closed)
+    total_risked = sum(p["stake"] for p in closed)
     return {
         "strategy": label,
         "positions": len(positions),
@@ -122,11 +147,11 @@ def _stats(label: str, positions: list[dict[str, Any]]) -> dict[str, Any]:
         "losses": losses,
         "win_rate": round(100.0 * wins / decided, 1) if decided else None,
         "worst_loss": round(min((p["pnl"] for p in closed), default=0.0), 2),
-        "avg_entry": round(sum(p["entry"] for p in closed) / len(closed), 3) if closed else None,
-        # Break-even win rate at these entry prices (ignoring fees), to compare with win_rate
-        "breakeven_rate": round(100.0 * sum(p["entry"] for p in closed) / len(closed), 1) if closed else None,
+        "avg_entry": round(sum(p["entry"] for p in binary_closed) / len(binary_closed), 3) if all_binary else None,
+        # Break-even win rate at these entry prices (binary contracts only)
+        "breakeven_rate": round(100.0 * sum(p["entry"] for p in binary_closed) / len(binary_closed), 1) if all_binary else None,
         "pnl": round(pnl, 2),
-        "roi_pct": round(100.0 * pnl / (STAKE_USD * len(closed)), 2) if closed else None,
+        "roi_pct": round(100.0 * pnl / total_risked, 2) if total_risked > 0 else None,
         "max_drawdown": round(max_dd, 2),
     }
 

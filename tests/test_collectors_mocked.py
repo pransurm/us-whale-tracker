@@ -391,6 +391,11 @@ def test_cli_init_scan_resilience_and_report(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(cli, "scan_sniper", lambda: (_ for _ in ()).throw(httpx.ReadTimeout("timeout")))
     monkeypatch.setattr(cli, "scan_insider_timing", lambda db, since_ts=None: ([], {"trades": 0, "late_large": 0, "low_p": 0, "max_ts": None}))
     monkeypatch.setattr(cli, "scan_btc5m", lambda: ([], {"votes": {}, "decision": None}))
+    monkeypatch.setattr(
+        cli,
+        "scan_noise_desk",
+        lambda db: ([], {"bars": 0, "trades_synced": 0, "dataset": "mock", "fetched": 0, "sanitized": 0, "snapshots": {}}),
+    )
     monkeypatch.setattr(cli, "settle_strategy_signals", lambda db: 0)
 
     runner = CliRunner()
