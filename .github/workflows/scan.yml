@@ -177,29 +177,22 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY" || true
 
       # Public read-only dashboard snapshot at https://<owner>.github.io/<repo>/
-      # Encrypted with the DASHBOARD_CODE secret; skip cleanly when the secret is unset.
+      # Encrypts automatically when DASHBOARD_CODE secret is set; publishes open static HTML + JSON otherwise.
       - name: Export dashboard snapshot
         id: export
         if: always()
         env:
           DASHBOARD_CODE: ${{ secrets.DASHBOARD_CODE }}
-        run: |
-          if [ -z "${DASHBOARD_CODE:-}" ]; then
-            echo "published=false" >> "$GITHUB_OUTPUT"
-            echo "DASHBOARD_CODE secret is not set; skipping encrypted Pages export (scan & DB artifact succeeded)."
-            exit 0
-          fi
-          whale export-site --out site --require-code
-          echo "published=true" >> "$GITHUB_OUTPUT"
+        run: whale export-site --out site
 
       - name: Upload Pages artifact
-        if: always() && steps.export.outputs.published == 'true'
+        if: always() && steps.export.outcome == 'success'
         uses: actions/upload-pages-artifact@v3
         with:
           path: site
 
       - name: Deploy dashboard to GitHub Pages
-        if: always() && steps.export.outputs.published == 'true'
+        if: always() && steps.export.outcome == 'success'
         id: deployment
         uses: actions/deploy-pages@v4
         continue-on-error: true

@@ -72,12 +72,11 @@ whale backtest-noise-desk --days 60 --no-seed  # pure live 60-day yfinance MES=F
 # Paper account across every strategy ($100 flat per signal, $10,000 bankroll + MES futures P&L)
 whale paper
 
-# Read-only dashboard: every scan on GitHub Actions publishes an encrypted snapshot to
-# https://pransurm.github.io/us-whale-tracker/ and the page asks for a passcode.
-# The passcode lives only in the DASHBOARD_CODE GitHub Secret (gh secret set DASHBOARD_CODE);
-# without that secret nothing is published. Data is AES-256-GCM encrypted (PBKDF2, 600k rounds),
-# but a short numeric code can be brute-forced from the public files, so prefer a long phrase.
-DASHBOARD_CODE=... whale export-site --out site   # build the same snapshot locally
+# Read-only dashboard: every scan on GitHub Actions publishes a snapshot to
+# https://pransurm.github.io/us-whale-tracker/ . If DASHBOARD_CODE is set as a GitHub Secret,
+# the JSON snapshots are AES-256-GCM encrypted (PBKDF2, 600k rounds) behind a passcode prompt;
+# otherwise the dashboard is published directly as open static HTML + JSON.
+whale export-site --out site   # build the same snapshot locally
 
 # Launch local FastAPI dashboard (http://127.0.0.1:8000)
 whale serve --host 127.0.0.1 --port 8000
@@ -155,7 +154,7 @@ In your GitHub repository go to **Settings -> Secrets and variables -> Actions**
 | Secret | Required? | Description |
 | --- | --- | --- |
 | `SEC_IDENTITY` | Recommended | SEC EDGAR fair-access User-Agent (`Your Name you@example.com`) |
-| `DASHBOARD_CODE` | Required for Pages | Passcode used to AES-256-GCM encrypt static snapshots for GitHub Pages (Pages deploy is skipped cleanly when unset) |
+| `DASHBOARD_CODE` | Optional | Optional passcode to AES-256-GCM encrypt GitHub Pages snapshots (published open when unset) |
 | `TELEGRAM_BOT_TOKEN` | Optional | Bot token from `@BotFather` (leave unset for dry-run logs) |
 | `TELEGRAM_CHAT_ID` | Optional | Target chat/channel ID for Telegram alerts |
 | `BARGO_API_KEY` | Optional | Free key from Bargo for higher Congress STOCK Act rate limits |
