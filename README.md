@@ -144,9 +144,9 @@ Use `whale scan --cross-only --discover-pairs --dry-run` to populate `cross_cand
 The included [scan.yml](.github/workflows/scan.yml) workflow runs 24/7 on GitHub Actions. Each run takes about 75 seconds and is billed as 2 minutes, so the full schedule uses roughly 3,700 minutes a month: free and unlimited in a **public** repository, but over the 2,000-minute free allowance of a private one. Secrets stay private either way, though run logs of a public repo are readable by anyone. GitHub disables scheduled workflows in a public repo after 60 days with no commits, so push something or re-enable the workflow if alerts stop.
 
 - **Schedule**: Every 30 minutes 24/7 (`7,37 * * * *`) plus every 15 minutes during US market hours (`22,52 13-21 * * 1-5`), off the busy :00/:30 slots.
-- **Auto Market-Hours Routing**: Checks `TZ="America/New_York"` (`Mon-Fri 09:30-16:30 ET`, auto-handling EST/EDT) to run full `whale scan` (including equities + `Noise Desk (MES)` live 5m paper ledger) when US markets are open and `--polymarket-only --kalshi-only --cross-only` off-hours.
-- **SQLite Persistence**: Restores `data/tracker.db` via `actions/cache/restore@v4`, executes `PRAGMA wal_checkpoint(TRUNCATE);` in `if: always()`, and saves via `actions/cache/save@v4` so alert deduplication (`sent_alerts`) persists across runs.
-- **Manual Triggers**: Run anytime from GitHub **Actions -> Whale Tracker 24/7 Scan -> Run workflow** with `mode` (`auto`, `all`, `stocks-only`, `noise-desk-only`, `polymarket-only`, `kalshi-only`, `cross-only`) and `dry_run`. Daily backtests ([backtest.yml](.github/workflows/backtest.yml)) also run `whale backtest-noise-desk`.
+- **Auto Market-Hours Routing**: Checks `TZ="America/New_York"` (`Mon-Fri 09:20-17:00 ET`, auto-handling EST/EDT and cron drift) to run full `whale scan` (including equities + `Noise Desk (MES)` live 5m paper ledger) when US markets are open and `--polymarket-only --kalshi-only --cross-only` off-hours.
+- **SQLite Persistence**: Restores `data/tracker.db` via `actions/cache/restore@v4`, bootstraps `noise_desk_backtest_runs` if empty, executes `PRAGMA wal_checkpoint(TRUNCATE);` in `if: always()`, saves via `actions/cache/save@v4`, and writes live Noise Desk + Paper Trading tables to the run's Job Summary.
+- **Manual Triggers & Tests**: Run anytime from GitHub **Actions -> Whale Tracker 24/7 Scan -> Run workflow** with `mode` (`auto`, `all`, `stocks-only`, `noise-desk-only`, `polymarket-only`, `kalshi-only`, `cross-only`) and `dry_run`. Daily backtests ([backtest.yml](.github/workflows/backtest.yml)) also run `whale backtest-noise-desk`, and [test.yml](.github/workflows/test.yml) runs `pytest -v` on every push/PR to `main`.
 
 ### GitHub Secrets Setup
 
@@ -155,6 +155,7 @@ In your GitHub repository go to **Settings -> Secrets and variables -> Actions**
 | Secret | Required? | Description |
 | --- | --- | --- |
 | `SEC_IDENTITY` | Recommended | SEC EDGAR fair-access User-Agent (`Your Name you@example.com`) |
+| `DASHBOARD_CODE` | Required for Pages | Passcode used to AES-256-GCM encrypt static snapshots for GitHub Pages (Pages deploy is skipped cleanly when unset) |
 | `TELEGRAM_BOT_TOKEN` | Optional | Bot token from `@BotFather` (leave unset for dry-run logs) |
 | `TELEGRAM_CHAT_ID` | Optional | Target chat/channel ID for Telegram alerts |
 | `BARGO_API_KEY` | Optional | Free key from Bargo for higher Congress STOCK Act rate limits |

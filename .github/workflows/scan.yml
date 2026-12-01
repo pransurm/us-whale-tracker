@@ -72,6 +72,17 @@ jobs:
           SEC_IDENTITY: ${{ secrets.SEC_IDENTITY || 'WhaleTracker github-actions@example.com' }}
         run: whale init
 
+      - name: Bootstrap Noise Desk historical backtests if empty
+        env:
+          SEC_IDENTITY: ${{ secrets.SEC_IDENTITY || 'WhaleTracker github-actions@example.com' }}
+        run: |
+          COUNT=$(python -c "import sqlite3; c=sqlite3.connect('data/tracker.db'); print(c.execute('SELECT COUNT(*) FROM noise_desk_backtest_runs').fetchone()[0])")
+          if [ "$COUNT" -eq 0 ]; then
+            echo "Seeding noise_desk_backtest_runs (10y ES + live yfinance MES=F)..."
+            whale backtest-noise-desk
+            whale backtest-noise-desk --days 60 --no-seed
+          fi
+
       - name: Run whale scan
         env:
           SEC_IDENTITY: ${{ secrets.SEC_IDENTITY || 'WhaleTracker github-actions@example.com' }}
@@ -111,8 +122,8 @@ jobs:
               HOUR=$((10#$(TZ="America/New_York" date +%H)))
               MIN=$((10#$(TZ="America/New_York" date +%M)))
               NOW_MINS=$((HOUR * 60 + MIN))
-              if [ "$DOW" -le 5 ] && [ "$NOW_MINS" -ge 570 ] && [ "$NOW_MINS" -le 990 ]; then
-                echo "US market hours open in America/New_York (DOW=$DOW, mins=$NOW_MINS) -> full scan"
+              if [ "$DOW" -le 5 ] && [ "$NOW_MINS" -ge 560 ] && [ "$NOW_MINS" -le 1020 ]; then
+                echo "US market hours window in America/New_York (DOW=$DOW, mins=$NOW_MINS) -> full scan"
                 whale scan $DRY_FLAG
               else
                 echo "Outside US market hours in America/New_York (DOW=$DOW, mins=$NOW_MINS) -> prediction markets scan"
@@ -149,23 +160,46 @@ jobs:
           retention-days: 3
           if-no-files-found: ignore
 
+      - name: Write live paper & Noise Desk summary
+        if: always()
+        env:
+          COLUMNS: "160"
+        run: |
+          {
+            echo "## Noise Desk (MES) Live State"
+            echo '```'
+            python -c "import sqlite3; c=sqlite3.connect('data/tracker.db'); c.row_factory=sqlite3.Row; [print(f\"{r['variant']:5s} | {r['time_ny']} ET | bias={r['bias']:5s} | px={r['price']} | band={r['lower']}-{r['upper']} | vwap={r['vwap']} | {r['status']} | {r['challenge']}\") for r in c.execute('SELECT * FROM noise_desk_snapshots ORDER BY variant')]"
+            echo '```'
+            echo "## Unified Paper Trading Ledger"
+            echo '```'
+            whale paper
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY" || true
+
       # Public read-only dashboard snapshot at https://<owner>.github.io/<repo>/
-      # Encrypted with the DASHBOARD_CODE secret; without the secret nothing is published
+      # Encrypted with the DASHBOARD_CODE secret; skip cleanly when the secret is unset.
       - name: Export dashboard snapshot
         id: export
         if: always()
         env:
           DASHBOARD_CODE: ${{ secrets.DASHBOARD_CODE }}
-        run: whale export-site --out site --require-code
+        run: |
+          if [ -z "${DASHBOARD_CODE:-}" ]; then
+            echo "published=false" >> "$GITHUB_OUTPUT"
+            echo "DASHBOARD_CODE secret is not set; skipping encrypted Pages export (scan & DB artifact succeeded)."
+            exit 0
+          fi
+          whale export-site --out site --require-code
+          echo "published=true" >> "$GITHUB_OUTPUT"
 
       - name: Upload Pages artifact
-        if: always() && steps.export.outcome == 'success'
+        if: always() && steps.export.outputs.published == 'true'
         uses: actions/upload-pages-artifact@v3
         with:
           path: site
 
       - name: Deploy dashboard to GitHub Pages
-        if: always()
+        if: always() && steps.export.outputs.published == 'true'
         id: deployment
         uses: actions/deploy-pages@v4
         continue-on-error: true
