@@ -1108,6 +1108,10 @@ def scan_noise_desk(
     alerts: list[dict[str, Any]] = []
     stored_trades = 0
 
+    from whale_tracker.paper import effective_paper_reset_ts
+
+    reset_ms = effective_paper_reset_ts(db) * 1000
+
     for var_name, cfg in VARIANTS.items():
         sim = simulate_noise_desk(
             bars,
@@ -1116,7 +1120,8 @@ def scan_noise_desk(
             news_days=news_days,
             symbol=sym,
         )
-        stored_trades += store_noise_desk_trades(db, var_name, sym, sim["trades"])
+        trades_to_store = [t for t in sim["trades"] if not reset_ms or int(t["entry_ts"]) >= reset_ms]
+        stored_trades += store_noise_desk_trades(db, var_name, sym, trades_to_store)
         if sim["panel"]:
             store_noise_desk_snapshot(db, var_name, sim["panel"])
             snapshots[var_name] = sim["panel"]

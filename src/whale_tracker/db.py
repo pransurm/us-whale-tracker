@@ -298,6 +298,12 @@ CREATE TABLE IF NOT EXISTS feed_watermarks (
     updated_at TEXT DEFAULT (datetime('now'))
 );
 
+CREATE TABLE IF NOT EXISTS tracker_meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    updated_at TEXT DEFAULT (datetime('now'))
+);
+
 CREATE TABLE IF NOT EXISTS sent_alerts (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     alert_key TEXT UNIQUE NOT NULL,
@@ -512,6 +518,19 @@ class Database:
                 """INSERT INTO feed_watermarks (feed, last_ts) VALUES (?, ?)
                    ON CONFLICT(feed) DO UPDATE SET last_ts = MAX(last_ts, excluded.last_ts), updated_at = datetime('now')""",
                 (feed, last_ts),
+            )
+
+    def get_meta(self, key: str) -> str | None:
+        with self.connect() as conn:
+            row = conn.execute("SELECT value FROM tracker_meta WHERE key = ?", (key,)).fetchone()
+            return str(row[0]) if row else None
+
+    def set_meta(self, key: str, value: str) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                """INSERT INTO tracker_meta (key, value) VALUES (?, ?)
+                   ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')""",
+                (key, value),
             )
 
     def has_sent_alert(self, alert_key: str) -> bool:

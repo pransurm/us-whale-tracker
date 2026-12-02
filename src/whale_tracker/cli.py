@@ -70,7 +70,7 @@ from whale_tracker.scoring import (
     is_high_conviction_pm_whale,
 )
 from whale_tracker.sports_backtest import run_reversion_backtest, run_sports_backtest
-from whale_tracker.paper import paper_summary
+from whale_tracker.paper import paper_summary, reset_paper_ledger
 from whale_tracker.sync import SyncError, sync_from_github
 
 logger = logging.getLogger(__name__)
@@ -1267,6 +1267,20 @@ def paper(bankroll: float = typer.Option(10_000.0, "--bankroll", help="Starting 
     except Exception as exc:
         console.print(f"[red]Weather settlement failed:[/red] {exc}")
     _settle_strategies(db)
+    _render_paper(db, bankroll)
+
+
+@app.command(name="reset-paper")
+def reset_paper(
+    bankroll: float = typer.Option(10_000.0, "--bankroll", help="Starting paper bankroll in USD."),
+    at: int | None = typer.Option(None, "--at", help="Optional Unix timestamp cutoff in seconds (defaults to now)."),
+) -> None:
+    """Reset all paper trades back to 0 and restore original paper capital."""
+    db = _get_db()
+    db.init_schema()
+    res = reset_paper_ledger(db, reset_ts=at)
+    cleared = ", ".join(f"{k}: {v}" for k, v in res.items() if k != "reset_ts")
+    console.print(f"[green]Paper ledger reset[/green] (cutoff={res['reset_ts']}): {cleared}")
     _render_paper(db, bankroll)
 
 

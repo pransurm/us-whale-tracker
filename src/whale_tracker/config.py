@@ -57,5 +57,8 @@ class Settings(BaseSettings):
     noise_desk_use_override: bool = True
     noise_desk_alerts: bool = True
 
+    # Optional Unix timestamp floor (seconds) for unified paper-trading positions
+    paper_reset_ts: int = 0
+
 
 settings = Settings()

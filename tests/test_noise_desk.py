@@ -328,3 +328,65 @@ def test_audit_fixes_intraday_rvol_fees_and_offline_sports_guard(tmp_path: Path,
     with db.connect() as conn:
         rows = conn.execute("SELECT * FROM sports_backtest_runs").fetchall()
     assert rows == []
+
+
+def test_reset_paper_ledger_and_cutoff(tmp_path: Path, monkeypatch) -> None:
+    from whale_tracker.paper import reset_paper_ledger
+
+    db = Database(tmp_path / "reset.db")
+    db.init_schema()
+
+    days = [
+        "2026-11-02", "2026-11-03", "2026-11-04", "2026-11-05", "2026-11-06",
+        "2026-11-09", "2026-11-10", "2026-11-11", "2026-11-12", "2026-11-13",
+        "2026-11-16", "2026-11-17", "2026-11-18", "2026-11-19", "2026-11-20",
+        "2026-11-23", "2026-11-24", "2026-11-25", "2026-11-27", "2026-11-30",
+    ]
+    synth = []
+    for idx, d in enumerate(days):
+        synth.extend(_make_rth_day_bars(d, base=6000.0, or_range=6.0, drift=0.35 if idx >= 15 else 0.0))
+    db.insert_ignore(
+        "market_bars_5m",
+        [
+            {"symbol": "MES=F", "ts_ms": b["t"], "open": b["o"], "high": b["h"], "low": b["l"], "close": b["c"], "volume": b["v"], "sanitized": 0}
+            for b in synth
+        ],
+    )
+    noise_desk.backtest_noise_desk(db, days=None, variant="base", use_seed=False, fetch=False)
+    noise_desk.scan_noise_desk(db, fetch=False, now=datetime(2026, 11, 30, 16, 5, tzinfo=NY_TZ))
+    db.insert_ignore(
+        "strategy_signals",
+        [
+            {
+                "strategy": "sniper:95-97", "family": "sniper", "signal_key": "k1",
+                "condition_id": "c1", "market": "M1", "pick": "Yes", "entry": 0.96,
+                "opened_ts": int(_bar_ms("2026-11-30", 10, 0) // 1000), "result": "WIN", "pnl_per_100": 4.17,
+            }
+        ],
+    )
+    before = paper_summary(db)
+    assert before["total"]["positions"] >= 2
+
+    # Reset paper ledger as of Dec 1 -> clears all trades to 0 and restores $10,000 capital
+    cutoff = int(_bar_ms("2026-12-01", 9, 0) // 1000)
+    monkeypatch.setattr(cli, "_get_db", lambda: db)
+    res = runner.invoke(cli.app, ["reset-paper", "--at", str(cutoff)])
+    assert res.exit_code == 0
+    assert "Paper ledger reset" in res.stdout
+
+    after = paper_summary(db)
+    assert after["bankroll"] == 10_000.0
+    assert after["equity"] == 10_000.0
+    assert after["cash"] == 10_000.0
+    assert after["total"]["positions"] == 0
+    assert after["total"]["open"] == 0
+    assert after["total"]["closed"] == 0
+    assert after["total"]["pnl"] == 0.0
+
+    # Backtest history & warmup bars stay preserved, and re-scanning before cutoff does not re-import old Noise Desk trades
+    noise_desk.scan_noise_desk(db, fetch=False, now=datetime(2026, 11, 30, 16, 5, tzinfo=NY_TZ))
+    after_rescan = paper_summary(db)
+    assert after_rescan["total"]["positions"] == 0
+    with db.connect() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM noise_desk_backtest_runs").fetchone()[0] == 1
+        assert conn.execute("SELECT COUNT(*) FROM noise_desk_snapshots").fetchone()[0] == 3

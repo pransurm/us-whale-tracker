@@ -71,6 +71,7 @@ whale backtest-noise-desk --days 60 --no-seed  # pure live 60-day yfinance MES=F
 
 # Paper account across every strategy ($100 flat per signal, $10,000 bankroll + MES futures P&L)
 whale paper
+whale reset-paper                              # reset paper trades to 0 & restore $10,000 capital
 
 # Read-only dashboard: every scan on GitHub Actions publishes a snapshot to
 # https://pransurm.github.io/us-whale-tracker/ . If DASHBOARD_CODE is set as a GitHub Secret,

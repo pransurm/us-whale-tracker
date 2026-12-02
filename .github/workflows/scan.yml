@@ -21,8 +21,14 @@ on:
           - polymarket-only
           - kalshi-only
           - cross-only
+          - reset-only
       dry_run:
         description: "Print alerts without sending Telegram messages"
+        required: false
+        default: false
+        type: boolean
+      reset_paper:
+        description: "Reset paper trades back to 0 with original $10,000 capital"
         required: false
         default: false
         type: boolean
@@ -63,14 +69,23 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: data/tracker.db
-          key: tracker-db-${{ github.run_id }}-${{ github.run_attempt }}
+          key: tracker-db-v2-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            tracker-db-
+            tracker-db-v2-
 
       - name: Initialize SQLite WAL schema
         env:
           SEC_IDENTITY: ${{ secrets.SEC_IDENTITY || 'WhaleTracker github-actions@example.com' }}
         run: whale init
+
+      - name: Initialize paper-ledger reset epoch if needed
+        env:
+          SEC_IDENTITY: ${{ secrets.SEC_IDENTITY || 'WhaleTracker github-actions@example.com' }}
+        run: |
+          HAS_RESET=$(python -c "import sqlite3; c=sqlite3.connect('data/tracker.db'); print(c.execute(\"SELECT value FROM tracker_meta WHERE key='paper_reset_ts'\").fetchone() is not None)")
+          if [ "$HAS_RESET" != "True" ] || [ "${{ inputs.reset_paper }}" = "true" ] || [ "${{ inputs.mode }}" = "reset-only" ]; then
+            whale reset-paper
+          fi
 
       - name: Bootstrap Noise Desk historical backtests if empty
         env:
@@ -117,6 +132,9 @@ jobs:
             cross-only)
               whale scan --cross-only $DRY_FLAG
               ;;
+            reset-only)
+              echo "Paper ledger reset completed; skipping scan."
+              ;;
             auto)
               DOW=$(TZ="America/New_York" date +%u)
               HOUR=$((10#$(TZ="America/New_York" date +%H)))
@@ -148,7 +166,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: data/tracker.db
-          key: tracker-db-${{ github.run_id }}-${{ github.run_attempt }}
+          key: tracker-db-v2-${{ github.run_id }}-${{ github.run_attempt }}
 
       # Lets `whale sync` pull this run's database onto a local machine for the dashboard
       - name: Upload SQLite database artifact

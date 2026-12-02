@@ -18,12 +18,43 @@ Strategies:
 from datetime import datetime, timezone
 from typing import Any
 
+from whale_tracker.config import settings
 from whale_tracker.db import Database
 
 STAKE_USD = 100.0
 DEFAULT_BANKROLL = 10_000.0
 # Entries this close to 0 or 1 mean the market had effectively resolved: no realistic fill
 MIN_ENTRY, MAX_ENTRY = 0.03, 0.97
+PAPER_TABLES = (
+    "sharp_signal_outcomes",
+    "weather_signals",
+    "weather_ensemble_signals",
+    "strategy_signals",
+    "noise_desk_trades",
+)
+
+
+def effective_paper_reset_ts(db: Database) -> int:
+    """Unix-seconds cutoff ignoring any paper trades opened before the latest reset."""
+    stored = db.get_meta("paper_reset_ts")
+    try:
+        db_ts = int(stored) if stored is not None else 0
+    except ValueError:
+        db_ts = 0
+    return max(int(settings.paper_reset_ts or 0), db_ts)
+
+
+def reset_paper_ledger(db: Database, reset_ts: int | None = None) -> dict[str, int]:
+    """Clear tracked paper positions back to 0 while preserving bar cache, backtests, and wallet grades."""
+    db.init_schema()
+    cutoff = int(reset_ts if reset_ts is not None else datetime.now(timezone.utc).timestamp())
+    deleted: dict[str, int] = {}
+    with db.connect() as conn:
+        for table in PAPER_TABLES:
+            cur = conn.execute(f"DELETE FROM {table}")
+            deleted[table] = max(cur.rowcount or 0, 0)
+    db.set_meta("paper_reset_ts", str(cutoff))
+    return {"reset_ts": cutoff, **deleted}
 
 
 def _ts(val: Any) -> int | None:
@@ -113,6 +144,8 @@ def paper_positions(db: Database) -> list[dict[str, Any]]:
                 "result": res,
                 "pnl": pnl,
             })
+    reset_ts = effective_paper_reset_ts(db)
+    out = [p for p in out if not reset_ts or p["opened_ts"] >= reset_ts]
     for p in out:
         if p.get("kind", "binary") == "binary" and not (MIN_ENTRY <= p["entry"] <= MAX_ENTRY):
             p["result"], p["pnl"] = "NO_FILL", None
